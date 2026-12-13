@@ -32,6 +32,8 @@ Standard Kubernetes installations may independently bind authenticated principal
 
 The read grant includes the fixed core, apps, batch, events, metrics, discovery, networking, Gateway API, storage, autoscaling, policy, cert-manager, CloudNativePG, Strimzi, Rook, and Velero resources.
 
+The workload change stream adds `watch` only for core Pods, apps Deployments, StatefulSets, DaemonSets, and ReplicaSets, and batch Jobs and CronJobs. The MCP input requires an exact configured cluster and namespace, plus an explicit kind set.
+
 The ServiceAccount will receive no read access to Secrets, ConfigMaps, arbitrary custom resources, raw API paths, or Pod subresources other than `pods/log` `get`. The log grant includes no `list`, `watch`, or mutation verb.
 
 ## Fixed Write RBAC

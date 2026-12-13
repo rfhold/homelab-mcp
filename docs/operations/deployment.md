@@ -8,7 +8,7 @@ Pulumi has applied commit `798dd92` to preview. The approved recording-label and
 
 The deployed preview serves health, readiness, hosted OAuth/OIDC routes, authenticated `/mcp`, PostgreSQL-backed runtime state, and the Grafana adapter.
 
-The repository implements the OAuth and LogQL contracts with Waltr stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`.
+The repository implements hosted OAuth, MCP events, and the LogQL contracts with Waltr stable tag `v0.3.12`, locked to `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`.
 
 The preview workflow deployed commit `798dd92` successfully.
 
@@ -105,7 +105,7 @@ Runtime configuration defines one through 32 exact cluster objects and rejects u
 
 The Tekton deployment kubeconfig serves only as provider bootstrap authority. The runtime uses dedicated reduced credentials for one combined exact-RBAC ServiceAccount in each target cluster.
 
-Each declared runtime ServiceAccount receives cluster-wide fixed reads, exact get-only discovery routes, core `pods/log` `get`, and only the approved curated writes. It receives no authority for application wildcards, Secrets, ConfigMaps, arbitrary CRDs, any other Pod subresource, extra pod-log verbs, exec, attach, proxy, port-forward, node writes, force deletion, or general mutations. Kubernetes may separately grant broader authenticated discovery through `system:discovery`; the application grant does not remove inherited defaults.
+Each declared runtime ServiceAccount receives cluster-wide fixed reads, workload and Pod `watch`, exact get-only discovery routes, core `pods/log` `get`, and only the approved curated writes. It receives no authority for application wildcards, Secrets, ConfigMaps, arbitrary CRDs, any other Pod subresource, extra pod-log verbs, exec, attach, proxy, port-forward, node writes, force deletion, or general mutations. Kubernetes may separately grant broader authenticated discovery through `system:discovery`; the application grant does not remove inherited defaults.
 
 The deployment mounts runtime kubeconfigs separately from provider credentials, application secrets, and OAuth key material. NetworkPolicy derives each cluster egress port from the same validated server URL, using its explicit port or HTTPS default 443, and pairs it with only that cluster's configured endpoint CIDRs.
 

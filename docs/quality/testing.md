@@ -4,7 +4,7 @@
 
 Historical runtime evidence records 233 passing Rust tests under Rust 1.96: 231 library tests and two binary tests. It covers local units and in-process/mock HTTP behavior for configuration, OIDC integration, MCP tool dispatch, integrations, inventory, deploys, and cleanup control.
 
-These checks target Waltr stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`. Preview evidence below predates this local dependency migration.
+These checks target Waltr stable tag `v0.3.12`, locked to `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`. Preview evidence below predates this dependency upgrade.
 
 Rust 1.95 cannot run the suite because the manifest and Waltr crates require Rust 1.96.
 

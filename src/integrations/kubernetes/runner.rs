@@ -1,7 +1,14 @@
-use std::{future::Future, path::PathBuf, pin::Pin, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    process::{ExitStatus, Stdio},
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{
-    io::{AsyncRead, AsyncReadExt},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::Command,
     sync::{Semaphore, oneshot, oneshot::error::TryRecvError},
     task::JoinHandle,
@@ -12,6 +19,7 @@ use super::Error;
 
 const MAX_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
+const MAX_WATCH_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(super) struct Runner {
@@ -128,6 +136,133 @@ impl Runner {
             }
         }
     }
+
+    pub(super) async fn watch_list(
+        &self,
+        path: &str,
+        shutdown: impl Future<Output = ()>,
+    ) -> Result<Vec<u8>, Error> {
+        // The watch registry reserves capacity for bootstrap and relists as well as watches.
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let request = worker(self, raw_get(path), Operation::Query, cancel_rx);
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            () = shutdown => {
+                let _ = cancel_tx.send(());
+                let _ = request.await;
+                Err(Error::RequestCancelled)
+            }
+            result = &mut request => result.map(|output| output.stdout),
+        }
+    }
+
+    pub(super) async fn watch_raw(
+        &self,
+        path: &str,
+        shutdown: impl Future<Output = ()>,
+        mut frame: impl FnMut(&[u8]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut child = self
+            .command(raw_get(path))
+            .spawn()
+            .map_err(|_| Error::UpstreamUnavailable)?;
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let result = tokio::select! {
+            biased;
+            () = shutdown => Err(Error::RequestCancelled),
+            () = tokio::time::sleep(self.deadline) => Err(Error::Timeout),
+            result = async {
+                let ((), stderr, status) = tokio::try_join!(
+                    watch_frames(stdout, &mut frame),
+                    async { drain(stderr, MAX_STDERR_BYTES).await.map_err(|_| Error::ResponseTooLarge) },
+                    async { child.wait().await.map_err(|_| Error::UpstreamUnavailable) },
+                )?;
+                watch_exit(status, &stderr)
+            } => result,
+        };
+        if result.is_err() {
+            terminate(&mut child, None, None).await;
+        }
+        result
+    }
+
+    fn command(&self, arguments: Vec<String>) -> Command {
+        let mut command = Command::new(self.executable.as_path());
+        command
+            .env_clear()
+            .env("KUBECTL_KUBERC", "false")
+            .arg("--kubeconfig")
+            .arg(self.kubeconfig.as_path())
+            .arg("--cache-dir")
+            .arg(self.cache_dir.as_path())
+            .arg("--context")
+            .arg(self.context.as_str())
+            .arg("--request-timeout")
+            .arg(self.request_timeout.as_str())
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        command
+    }
+}
+
+pub(super) fn raw_get(path: &str) -> Vec<String> {
+    vec!["get".into(), format!("--raw={path}")]
+}
+
+async fn watch_frames(
+    stdout: impl AsyncRead + Unpin,
+    frame: &mut impl FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut reader = BufReader::new(stdout);
+    let mut buffer = Vec::new();
+    loop {
+        let bytes = reader
+            .fill_buf()
+            .await
+            .map_err(|_| Error::UpstreamUnavailable)?;
+        if bytes.is_empty() {
+            // On a partial frame, reconnect from the last complete resourceVersion.
+            return Ok(());
+        }
+        let delimiter = bytes.iter().position(|byte| *byte == b'\n');
+        let count = delimiter.unwrap_or(bytes.len());
+        if count > MAX_WATCH_FRAME_BYTES.saturating_sub(buffer.len()) {
+            return Err(Error::ResponseTooLarge);
+        }
+        buffer.extend_from_slice(&bytes[..count]);
+        reader.consume(count + usize::from(delimiter.is_some()));
+        if delimiter.is_some() {
+            frame(&buffer)?;
+            buffer.clear();
+        }
+    }
+}
+
+fn watch_exit(status: ExitStatus, stderr: &[u8]) -> Result<(), Error> {
+    if status.success() {
+        return Ok(());
+    }
+    let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if message.contains("(gone)")
+        || message.contains("(expired)")
+        || message.contains("too old resource version")
+    {
+        return Err(Error::InvalidResponse);
+    }
+    if message.contains("connection refused")
+        || message.contains("connection reset")
+        || message.contains("unexpected eof")
+        || message.contains("i/o timeout")
+        || message.contains("context deadline exceeded")
+    {
+        return Err(Error::UpstreamUnavailable);
+    }
+    Err(classify_exit(status.code(), stderr))
 }
 
 async fn worker(
@@ -140,24 +275,8 @@ async fn worker(
         Ok(()) | Err(TryRecvError::Closed) => return Err(operation_failure(operation, false)),
         Err(TryRecvError::Empty) => {}
     }
-    let mut command = Command::new(runner.executable.as_path());
-    command
-        .env_clear()
-        .env("KUBECTL_KUBERC", "false")
-        .arg("--kubeconfig")
-        .arg(runner.kubeconfig.as_path())
-        .arg("--cache-dir")
-        .arg(runner.cache_dir.as_path())
-        .arg("--context")
-        .arg(runner.context.as_str())
-        .arg("--request-timeout")
-        .arg(runner.request_timeout.as_str())
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = command
+    let mut child = runner
+        .command(arguments)
         .spawn()
         .map_err(|_| operation_failure(operation, false))?;
     let Some(stdout) = child.stdout.take() else {
@@ -345,6 +464,37 @@ mod tests {
         ) -> Poll<io::Result<()>> {
             Poll::Ready(Err(io::Error::other("test read failure")))
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_watch_frame_is_rejected_before_delivery() {
+        let bytes = vec![b'x'; MAX_WATCH_FRAME_BYTES + 1];
+        let mut delivered = 0;
+        let result = watch_frames(bytes.as_slice(), &mut |_| {
+            delivered += 1;
+            Ok(())
+        })
+        .await;
+        assert_eq!(result, Err(Error::ResponseTooLarge));
+        assert_eq!(delivered, 0);
+    }
+
+    #[test]
+    fn raw_watch_expiry_and_transport_errors_remain_distinct() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let failed = ExitStatus::from_raw(1 << 8);
+        assert_eq!(
+            watch_exit(
+                failed,
+                b"Error from server (Gone): too old resource version"
+            ),
+            Err(Error::InvalidResponse)
+        );
+        assert_eq!(
+            watch_exit(failed, b"unexpected EOF"),
+            Err(Error::UpstreamUnavailable)
+        );
     }
 
     fn pid_path() -> PathBuf {

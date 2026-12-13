@@ -1,6 +1,9 @@
 use super::*;
 use mcp::server::{BoxFuture, ServerCapabilities, ServerHandler, ServerInfo};
-use mcp::{McpResourceList, McpResourceResult, McpResourceTemplateList, McpToolCall, McpToolList};
+use mcp::{
+    McpEventList, McpEventStreamRequest, McpResourceList, McpResourceResult,
+    McpResourceTemplateList, McpToolCall, McpToolList,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -73,6 +76,22 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const NAMESPACES: &str = "homelab://kubernetes/clusters/{cluster}/namespaces";
+const WORKLOADS: &str =
+    "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}";
+const WORKLOAD: &str =
+    "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}";
+
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[allow(dead_code)]
+struct SnapshotInput {
+    #[schemars(range(min = 1, max = 100))]
+    limit: Option<u16>,
+    #[schemars(default)]
+    labels: std::collections::BTreeMap<String, String>,
+}
+
 impl ServerHandler for ResourceHandler {
     fn skill_catalog(&self) -> Option<Arc<SkillCatalog>> {
         Some(Arc::clone(&self.0.catalog))
@@ -82,10 +101,14 @@ impl ServerHandler for ResourceHandler {
             .with_description("Authenticated homelab resources and operations.")
     }
     fn capabilities(&self) -> ServerCapabilities {
-        ServerCapabilities::new().tools().resources().skills()
+        ServerCapabilities::new()
+            .tools()
+            .resources()
+            .skills()
+            .events()
     }
     fn instructions(&self) -> Option<String> {
-        Some("Discover configuration catalogs with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter query parameters. Live state, logs, runs and observability remain query actions. Mutations use create, execute or destroy; no text-editable source is exposed.".into())
+        Some("Discover catalogs and Kubernetes snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter query parameters. Kubernetes change notices use events/list and events/stream. Live queries, logs, runs and observability use query. Mutations use create, execute or destroy.".into())
     }
     fn list_tools(
         &self,
@@ -103,6 +126,24 @@ impl ServerHandler for ResourceHandler {
         context: ServerContext,
     ) -> BoxFuture<ServerResult<McpToolResult>> {
         super::tools::call(Arc::clone(&self.0), call, context)
+    }
+    fn list_events(
+        &self,
+        cursor: Option<String>,
+        _: ServerContext,
+    ) -> BoxFuture<ServerResult<McpEventList>> {
+        Box::pin(async move { super::kubernetes_events::list(cursor) })
+    }
+    fn stream_events(
+        &self,
+        request: McpEventStreamRequest,
+        context: ServerContext,
+    ) -> BoxFuture<ServerResult<()>> {
+        Box::pin(super::kubernetes_events::stream(
+            self.0.clone(),
+            request,
+            context,
+        ))
     }
     fn list_resources(
         &self,
@@ -148,6 +189,37 @@ impl ServerHandler for ResourceHandler {
                 );
                 mcp::progressive::action_resource_template_definition(uri, name, &description)
             }));
+            for (uri, name, description) in [
+                (
+                    NAMESPACES,
+                    "Kubernetes namespaces",
+                    "Bounded namespace snapshot for one configured cluster.",
+                ),
+                (
+                    WORKLOADS,
+                    "Kubernetes workloads",
+                    "Bounded workload snapshot for one kind and namespace.",
+                ),
+                (
+                    WORKLOAD,
+                    "Kubernetes workload",
+                    "One exact normalized workload or Pod.",
+                ),
+            ] {
+                let schema = if uri == WORKLOAD {
+                    json!({"type":"object","additionalProperties":false})
+                } else {
+                    mcp::progressive::json_schema_for::<SnapshotInput>()
+                };
+                let description = format!(
+                    "{description} Path identities are not accepted in input. Input schema: {schema}"
+                );
+                resource_templates.push(mcp::progressive::action_resource_template_definition(
+                    &format!("{uri}{{?input,filter}}"),
+                    name,
+                    &description,
+                ));
+            }
             Ok(McpResourceTemplateList {
                 resource_templates,
                 next_cursor: None,
@@ -180,6 +252,10 @@ impl ServerHandler for ResourceHandler {
                 "tekton/workflows" => read!(tekton_workflows),
                 "machines" => read!(machine_list),
                 "deploys" => read!(deploy_list),
+                _ if route.starts_with("kubernetes/clusters/") => match snapshot(&route, input)? {
+                    Snapshot::List(input) => handler.kubernetes_resources(input, context).await?,
+                    Snapshot::One(input) => handler.kubernetes_resource(input, context).await?,
+                },
                 _ if route.starts_with("kubernetes/capabilities/") => {
                     bind(
                         &mut input,
@@ -195,6 +271,13 @@ impl ServerHandler for ResourceHandler {
                 _ => return Err(ServerError::resource_not_found(uri)),
             };
             if result.raw["isError"] == true {
+                if route.starts_with("kubernetes/clusters/")
+                    && result.raw["structuredContent"]["error"]["code"] == "capacity_exhausted"
+                {
+                    return Err(ServerError::internal(
+                        "Kubernetes request capacity exhausted",
+                    ));
+                }
                 return Err(ServerError::invalid_params(
                     result.raw["structuredContent"].to_string(),
                 ));
@@ -208,6 +291,53 @@ impl ServerHandler for ResourceHandler {
             let projected = mcp::progressive::tool_result(value, filter.as_deref())?;
             mcp::progressive::action_resource_result(uri, projected)
         })
+    }
+}
+
+enum Snapshot {
+    List(ResourceListInput),
+    One(ResourceGetInput),
+}
+
+fn snapshot(route: &str, mut input: Value) -> ServerResult<Snapshot> {
+    let segments: Vec<_> = route.split('/').take(9).collect();
+    let (cluster, namespace, kind, name) = match segments.as_slice() {
+        ["kubernetes", "clusters", cluster, "namespaces"] => (*cluster, None, "namespace", None),
+        [
+            "kubernetes",
+            "clusters",
+            cluster,
+            "namespaces",
+            namespace,
+            "workloads",
+            kind,
+            rest @ ..,
+        ] if rest.len() <= 1 => {
+            if serde_json::from_value::<super::kubernetes_events::WorkloadKind>(json!(identity(
+                kind
+            )?))
+            .is_err()
+            {
+                return Err(ServerError::invalid_params("unsupported workload kind"));
+            }
+            (*cluster, Some(*namespace), *kind, rest.first().copied())
+        }
+        _ => {
+            return Err(ServerError::resource_not_found(format!(
+                "homelab://{route}"
+            )));
+        }
+    };
+    bind(&mut input, "cluster", cluster)?;
+    bind(&mut input, "kind", kind)?;
+    if let Some(namespace) = namespace {
+        bind(&mut input, "namespace", namespace)?;
+    }
+    if let Some(name) = name {
+        bind(&mut input, "name", name)?;
+        decode(input).map(Snapshot::One)
+    } else {
+        decode(input).map(Snapshot::List)
     }
 }
 
@@ -310,16 +440,24 @@ fn input_schema(uri: &str) -> Value {
 }
 
 fn bind(input: &mut Value, key: &str, encoded: &str) -> ServerResult<()> {
+    let decoded = identity(encoded)?;
+    if input.get(key).is_some() {
+        return Err(ServerError::invalid_params("conflicting resource identity"));
+    }
+    input[key] = json!(decoded);
+    Ok(())
+}
+
+fn identity(encoded: &str) -> ServerResult<std::borrow::Cow<'_, str>> {
     let decoded = percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .map_err(|_| ServerError::invalid_params("invalid resource identity"))?;
-    if decoded.is_empty() || decoded.contains('/') || input.get(key).is_some() {
+    if decoded.is_empty() || decoded.contains('/') {
         return Err(ServerError::invalid_params(
             "invalid or conflicting resource identity",
         ));
     }
-    input[key] = json!(decoded);
-    Ok(())
+    Ok(decoded)
 }
 
 fn parse_uri(uri: &str) -> ServerResult<(String, Value, Option<String>)> {

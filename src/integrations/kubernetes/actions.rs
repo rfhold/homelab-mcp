@@ -353,7 +353,9 @@ impl std::fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     Namespace,
@@ -491,6 +493,29 @@ impl From<ClusterResourceKind> for ResourceKind {
 }
 
 impl ResourceKind {
+    pub(crate) const EXPLORER_KINDS: [Self; 7] = [
+        Self::Deployment,
+        Self::ReplicaSet,
+        Self::StatefulSet,
+        Self::DaemonSet,
+        Self::Job,
+        Self::CronJob,
+        Self::Pod,
+    ];
+
+    pub(super) fn explorer_wire_kind(self) -> Option<&'static str> {
+        match self {
+            Self::Deployment => Some("Deployment"),
+            Self::ReplicaSet => Some("ReplicaSet"),
+            Self::StatefulSet => Some("StatefulSet"),
+            Self::DaemonSet => Some("DaemonSet"),
+            Self::Job => Some("Job"),
+            Self::CronJob => Some("CronJob"),
+            Self::Pod => Some("Pod"),
+            _ => None,
+        }
+    }
+
     pub fn namespaced(self) -> bool {
         !matches!(
             self,

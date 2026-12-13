@@ -2,7 +2,7 @@
 
 ## Discovery And Reads
 
-Configuration and definition catalogs use `resources/list`, `resources/templates/list`, and `resources/read`. Live state, logs, runs, tasks, waits, observability queries, and rendered images remain tools. This is a hard cutover from the former domain-specific tools; no aliases or generated help actions remain.
+Configuration and definition catalogs use `resources/list`, `resources/templates/list`, and `resources/read`. Kubernetes also publishes live snapshots as resource templates. Live queries, logs, runs, tasks, waits, observability queries, and rendered images use tools.
 
 | Collection URI | Content |
 | --- | --- |
@@ -16,7 +16,7 @@ Configuration and definition catalogs use `resources/list`, `resources/templates
 | `homelab://machines` | Machine inventory and public host-trust status. |
 | `homelab://deploys` | Approved deploy definitions, not execution. |
 
-Each collection has a `{?input,filter}` template. The two identity templates are `homelab://kubernetes/capabilities/{cluster}{?input,filter}` and `homelab://grafana/dashboards/{uid}{?input,filter}`. Template descriptions contain JSON input schemas, including existing limits. Path identities are percent-encoded once; they must not be repeated in `input`.
+Each collection has a `{?input,filter}` template. Identity templates include `homelab://kubernetes/capabilities/{cluster}{?input,filter}` and `homelab://grafana/dashboards/{uid}{?input,filter}`. The [Kubernetes specifications](../kubernetes/spec/queries-resources.md) define the snapshot templates. Template descriptions contain JSON input schemas, including limits. Encode each path identity once. Do not repeat it in `input`.
 
 Dashboard collection entries add `resource_uri` for identities that pass the exact dashboard reader's validation. Kubernetes cluster entries add `capabilities_uri`. Each link uses the canonical `homelab://` identity route with percent-encoded path components. The resource adapter preserves all original fields and adds links before optional projection. Other collections emit no unsupported item links. These additions affect resource contents only; integration handlers retain their original output.
 
@@ -28,7 +28,7 @@ For example, read `homelab://grafana/dashboards?input=%7B%22limit%22%3A1%7D&filt
 
 `tools/list` advertises exactly four tools and 46 actions. Every tool accepts `action`, typed action-specific `input`, and optional jq-compatible `filter`. Public action names include a domain prefix. No editable source text is exposed, so there is no `edit` tool; structured machine fields and operational commands are not document edits.
 
-Waltr v0.3.1 advertises the input alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema and require input for typed actions.
+Waltr advertises the input alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema and require input for typed actions.
 
 | Tool | Annotations |
 | --- | --- |
@@ -51,6 +51,12 @@ Waltr v0.3.1 advertises the input alternatives under `properties.input.anyOf`. R
 | `destroy` | Kubernetes, Ceph, machines | `kubernetes.pod_delete`, `ceph.osd.destroy`, `ceph.osd.purge`, `machine.delete` |
 
 Create actions create actual objects. Workflow dispatch and rerun remain execution because their contract is operational acceptance, not a synchronously created inventory object. Tool filters preserve direct structured-content projection, synchronized text, images, and unchanged `isError` envelopes. Unknown tool/action combinations and invalid input shapes return JSON-RPC errors. Focused integration specifications may refer to unqualified backend operation names; the table here owns public MCP routing. Telemetry keeps its existing fixed backend labels.
+
+## Kubernetes Events
+
+`server/discover` advertises the events extension. Clients include `io.modelcontextprotocol/events` in the request's client capability extensions for `events/list` and `events/stream`.
+
+The [Kubernetes event contract](../kubernetes/spec/queries-resources.md#workload-change-events) defines the event input, payload, and replay behavior. The same OAuth grant protects tools, resources, and events.
 
 ## Safety And Ownership
 

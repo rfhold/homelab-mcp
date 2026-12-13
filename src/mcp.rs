@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+mod kubernetes_events;
 mod resources;
 mod skills;
 mod tools;
@@ -1763,9 +1764,11 @@ mod tests {
         let mut body = json!({
             "jsonrpc":"2.0", "id":id, "method":method, "params":params
         });
+        let capabilities =
+            body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"].take();
         body["params"]["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities.as_object().cloned().unwrap_or_default(),
             "io.modelcontextprotocol/clientInfo": {"name":"homelab-tests","version":"1"}
         });
         body
@@ -2544,7 +2547,7 @@ mod tests {
         );
         assert_eq!(
             discover["result"]["capabilities"],
-            json!({"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false},"extensions":{"io.modelcontextprotocol/skills":{}}})
+            json!({"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false},"extensions":{"io.modelcontextprotocol/skills":{},"io.modelcontextprotocol/events":{}}})
         );
         assert_eq!(discover["result"]["cacheScope"], "private");
         assert_eq!(discover["result"]["ttlMs"], 0);
@@ -2653,7 +2656,7 @@ mod tests {
         )
         .await;
         let templates = templates["result"]["resourceTemplates"].as_array().unwrap();
-        assert_eq!(templates.len(), 11);
+        assert_eq!(templates.len(), 14);
         assert!(templates.iter().all(|template| {
             template["description"]
                 .as_str()

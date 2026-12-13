@@ -32,7 +32,7 @@ The router merges generic OAuth and OIDC endpoints with authenticated stateless 
 
 The current worktree service:
 
-- uses Waltr's generic private `mcp` crate at stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`;
+- uses Waltr's generic private `mcp` crate at stable tag `v0.3.12`, locked to `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`;
 - serves MCP through Streamable HTTP revision `2026-07-28` at `/mcp`;
 - uses pinned public MCP schema and dispatch primitives for the [uniform interface](mcp-interface.md), without unpublished macro APIs;
 - starts the request-scoped `ProgressHeartbeat` guard in each integration handler;

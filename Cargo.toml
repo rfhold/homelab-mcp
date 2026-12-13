@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.96"
 
 [dependencies]
+aws-lc-rs = { version = "1.18.0", default-features = false, features = ["alloc", "non-fips"] }
 axum = "0.8.9"
 base64 = "0.22.1"
 chrono = "0.4.45"
@@ -12,7 +13,7 @@ chrono-tz = "0.10.4"
 getrandom = "0.4.3"
 http = "1.4.0"
 libc = "0.2.183"
-mcp = { git = "https://git.holdenitdown.net/rfhold/waltr.git", tag = "v0.3.1", default-features = false, features = ["oauth-authorization-server-postgres", "oauth-resource-owner-oidc-postgres", "progressive"] }
+mcp = { git = "https://git.holdenitdown.net/rfhold/waltr.git", tag = "v0.3.12", default-features = false, features = ["oauth-authorization-server-postgres", "oauth-resource-owner-oidc-postgres", "progressive"] }
 opentelemetry = "0.32.0"
 opentelemetry-otlp = { version = "0.32.0", default-features = false, features = ["http-proto", "metrics", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"] }

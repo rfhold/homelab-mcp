@@ -25,7 +25,7 @@ use super::{
         self, Capability, CapabilityCatalog, Cluster, ExecResult, ListMetadata, PodLogs,
         QueryResult, ResourceList,
     },
-    runner::{Operation, Runner},
+    runner::{Operation, Runner, raw_get},
 };
 
 const MAX_PAGES: usize = 5;
@@ -106,6 +106,10 @@ impl KubernetesClient {
             name: self.cluster_name.clone(),
             context: self.context.clone(),
         }
+    }
+
+    pub(super) fn watch_runner(&self) -> Runner {
+        self.runner.clone()
     }
 
     #[cfg(test)]
@@ -410,11 +414,7 @@ impl KubernetesClient {
         cancellation: Pin<&mut (dyn Future<Output = ()> + Send)>,
     ) -> Result<Vec<u8>, Error> {
         self.runner
-            .run_cancelled(
-                vec!["get".into(), format!("--raw={path}")],
-                operation,
-                cancellation,
-            )
+            .run_cancelled(raw_get(path), operation, cancellation)
             .await
             .map(|output| output.stdout)
     }
@@ -471,7 +471,7 @@ fn truncate_string_utf8(value: &mut String, maximum: usize) -> bool {
     true
 }
 
-fn object_path(
+pub(super) fn object_path(
     kind: ResourceKind,
     namespace: Option<&str>,
     name: Option<&str>,
@@ -506,7 +506,7 @@ fn selector(labels: &BTreeMap<String, String>) -> Option<String> {
     })
 }
 
-fn encode(value: &str) -> String {
+pub(super) fn encode(value: &str) -> String {
     utf8_percent_encode(value, NON_ALPHANUMERIC).to_string()
 }
 fn parse_json(bytes: &[u8]) -> Result<Value, Error> {

@@ -1,9 +1,10 @@
 use std::{collections::BTreeMap, future::Future};
 
 use super::{
-    Error, KubernetesClient, KubernetesConfig,
-    actions::{ExecCommand, QueryCommand},
+    ChangeSubscription, Error, KubernetesClient, KubernetesConfig,
+    actions::{ExecCommand, QueryCommand, ResourceKind, valid_catalog_name},
     normalize::{ClusterCatalog, ExecResult, ListMetadata, QueryResult},
+    watch::WatchRegistry,
 };
 
 const MAX_CLUSTERS: usize = 32;
@@ -11,6 +12,7 @@ const MAX_CLUSTERS: usize = 32;
 #[derive(Clone)]
 pub struct KubernetesCatalog {
     clients: BTreeMap<String, KubernetesClient>,
+    watches: WatchRegistry,
 }
 
 impl KubernetesCatalog {
@@ -26,7 +28,10 @@ impl KubernetesCatalog {
                 return Err("duplicate Kubernetes cluster name".into());
             }
         }
-        Ok(Self { clients })
+        Ok(Self {
+            clients,
+            watches: WatchRegistry::default(),
+        })
     }
 
     pub fn clusters(&self) -> QueryResult {
@@ -48,6 +53,25 @@ impl KubernetesCatalog {
                 truncated: false,
             },
         })
+    }
+
+    pub(crate) async fn subscribe_changes(
+        &self,
+        cluster: &str,
+        namespace: &str,
+        kinds: &[ResourceKind],
+    ) -> Result<ChangeSubscription, Error> {
+        if !valid_catalog_name(cluster) {
+            return Err(Error::InvalidArguments);
+        }
+        self.watches
+            .subscribe(
+                cluster,
+                namespace,
+                kinds,
+                self.client(cluster)?.watch_runner(),
+            )
+            .await
     }
 
     pub async fn dispatch_cancelled(

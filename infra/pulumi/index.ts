@@ -354,11 +354,15 @@ const kubernetesReadRules: k8s.types.input.rbac.v1.PolicyRule[] = [
     resources: [
       "namespaces",
       "nodes",
-      "pods",
       "services",
       "persistentvolumeclaims",
     ],
     verbs: ["get", "list"],
+  },
+  {
+    apiGroups: [""],
+    resources: ["pods"],
+    verbs: ["get", "list", "watch"],
   },
   {
     apiGroups: [""],
@@ -373,12 +377,12 @@ const kubernetesReadRules: k8s.types.input.rbac.v1.PolicyRule[] = [
   {
     apiGroups: ["apps"],
     resources: ["deployments", "statefulsets", "daemonsets", "replicasets"],
-    verbs: ["get", "list"],
+    verbs: ["get", "list", "watch"],
   },
   {
     apiGroups: ["batch"],
     resources: ["jobs", "cronjobs"],
-    verbs: ["get", "list"],
+    verbs: ["get", "list", "watch"],
   },
   {
     apiGroups: ["metrics.k8s.io"],
