@@ -55,6 +55,11 @@ List snapshots expose truncation through `result.metadata.truncated`. Clients mu
 
 ## Workload Change Events
 
+The [cluster status resources](../../status/README.md) use their own bounded
+inventory with pagination and current owner chains. They use the same
+approved workload kinds and read permissions. Status Pod log reads use the
+existing exact UID and container checks, byte limits and redaction.
+
 `homelab://kubernetes/clusters/{cluster}/workloads/{kind}` reads a normalized snapshot for one workload kind across all namespaces through the native Kubernetes collection API. It accepts a `limit` from 1 to 500 and defaults to 500. It retains the five-page and 500-object upstream bounds and reports truncation. Exact resource reads still require the namespace. The uniform query tools retain their current scope and limits.
 
 `events/list` advertises `kubernetes.resource.changed`. Its arguments identify one `cluster`, one exact `namespace` or `*` for all namespaces, and a unique list of one to seven workload `kinds`. Each notice carries the object's actual namespace.

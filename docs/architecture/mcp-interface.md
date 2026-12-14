@@ -2,7 +2,7 @@
 
 ## Discovery And Reads
 
-Configuration and definition catalogs use `resources/list`, `resources/templates/list`, and `resources/read`. Kubernetes also publishes live snapshots as resource templates. Live queries, logs, runs, tasks, waits, observability queries, and rendered images use tools.
+Configuration and definition catalogs use `resources/list`, `resources/templates/list`, and `resources/read`. Kubernetes publishes live snapshots as resource templates. [Cluster status](../status/README.md) publishes dashboard projections, activity and exact Pod log tails as resources. General queries, runs, waits and renders use tools.
 
 | Collection URI | Content |
 | --- | --- |

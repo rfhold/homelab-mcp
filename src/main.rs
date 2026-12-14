@@ -37,8 +37,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .map_err(std::io::Error::other)?,
     );
     let services = Arc::new(Services::production(&config, pool).map_err(std::io::Error::other)?);
-    let mcp =
-        mcp::router(&config.oauth, services, &runtime.server).map_err(std::io::Error::other)?;
+    let mcp = mcp::router(&config.oauth, services.clone(), &runtime.server)
+        .map_err(std::io::Error::other)?;
     let router = app::router(
         runtime.clone(),
         runtime.server.router(),
@@ -58,6 +58,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         },
     ));
     let signal_shutdown = shutdown.clone();
+    let alert_task = tokio::spawn(cleanup_loop(
+        shutdown.subscribe(),
+        Duration::from_secs(15),
+        move || {
+            let services = services.clone();
+            Box::pin(async move { services.observe_alerts().await })
+        },
+    ));
 
     let server_result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
@@ -68,6 +76,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .await;
     shutdown.send_replace(true);
     let _ = cleanup_task.await;
+    let _ = alert_task.await;
     tracing::info!("service shutdown started");
     profiling.shutdown();
     tracing::info!("service shutdown complete");

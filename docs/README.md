@@ -10,6 +10,7 @@ This index routes readers to the implemented preview runtime, deployment status,
 | [Grafana render tool](grafana-render/README.md) | Canonical contracts for bounded dashboard and panel PNG rendering. |
 | [Tekton tools](tekton/README.md) | Implemented contracts for repository, workflow, run, task, log, and mutation actions. |
 | [Kubernetes tools](kubernetes/README.md) | Locally implemented contracts for bounded multi-cluster reads and curated exact-object mutations. |
+| [Cluster status](status/README.md) | Read-only fleet, node, alert and workload data for Cluster Explorer. |
 | [Ceph Dashboard tools](ceph/README.md) | Locally implemented contracts for bounded native Ceph reads and five curated OSD mutations. |
 | [Machine deploys](deploys/README.md) | Machine inventory, fixed deploy workflows, SSH host trust, and OpenBao user certificates. |
 | [Operations](operations/README.md) | Implemented deployment declarations, delivery behavior, and external-action boundaries. |

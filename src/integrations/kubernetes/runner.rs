@@ -18,6 +18,7 @@ use tokio::{
 use super::Error;
 
 const MAX_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const STATUS_LIST_PAGE_BYTES: usize = 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 32 * 1024;
 const MAX_WATCH_FRAME_BYTES: usize = 2 * 1024 * 1024;
 
@@ -29,6 +30,7 @@ pub(super) struct Runner {
     context: Arc<String>,
     request_timeout: Arc<String>,
     permits: Arc<Semaphore>,
+    status_list: Arc<Semaphore>,
     deadline: Duration,
     #[cfg(test)]
     force_stdout_read_failure: bool,
@@ -37,11 +39,13 @@ pub(super) struct Runner {
 #[derive(Debug)]
 pub(super) struct Output {
     pub stdout: Vec<u8>,
+    pub expired: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Query,
+    StatusList { max_stdout: usize },
     Mutation,
 }
 
@@ -72,6 +76,7 @@ impl Runner {
             context: Arc::new(context),
             request_timeout: Arc::new(request_timeout),
             permits: Arc::new(Semaphore::new(2)),
+            status_list: Arc::new(Semaphore::new(1)),
             deadline,
             #[cfg(test)]
             force_stdout_read_failure: false,
@@ -130,11 +135,28 @@ impl Runner {
                 // Do not report cancellation until the worker has killed and reaped the child.
                 let _ = result_rx.await;
                 Err(match operation {
-                    Operation::Query => Error::RequestCancelled,
+                    Operation::Query | Operation::StatusList { .. } => Error::RequestCancelled,
                     Operation::Mutation => Error::MutationOutcomeUnknown,
                 })
             }
         }
+    }
+
+    pub(super) async fn status_page(&self, path: &str, max_stdout: usize) -> Result<Output, Error> {
+        let _slot = self
+            .status_list
+            .acquire()
+            .await
+            .map_err(|_| Error::CapacityExhausted)?;
+        let mut cancellation = std::pin::pin!(std::future::pending());
+        self.run_cancelled(
+            raw_get(path),
+            Operation::StatusList {
+                max_stdout: max_stdout.min(STATUS_LIST_PAGE_BYTES),
+            },
+            cancellation.as_mut(),
+        )
+        .await
     }
 
     pub(super) async fn watch_list(
@@ -248,10 +270,7 @@ fn watch_exit(status: ExitStatus, stderr: &[u8]) -> Result<(), Error> {
         return Ok(());
     }
     let message = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if message.contains("(gone)")
-        || message.contains("(expired)")
-        || message.contains("too old resource version")
-    {
+    if expired(&message) {
         return Err(Error::InvalidResponse);
     }
     if message.contains("connection refused")
@@ -263,6 +282,14 @@ fn watch_exit(status: ExitStatus, stderr: &[u8]) -> Result<(), Error> {
         return Err(Error::UpstreamUnavailable);
     }
     Err(classify_exit(status.code(), stderr))
+}
+
+fn expired(message: &str) -> bool {
+    message.contains("(gone)")
+        || message.contains("(expired)")
+        || message.contains("(resourceexpired)")
+        || message.contains("too old resource version")
+        || message.contains("continue parameter is too old")
 }
 
 async fn worker(
@@ -287,6 +314,10 @@ async fn worker(
         terminate(&mut child, None, None).await;
         return Err(operation_failure(operation, true));
     };
+    let stdout_limit = match operation {
+        Operation::StatusList { max_stdout } => max_stdout,
+        _ => MAX_STDOUT_BYTES,
+    };
     #[cfg(test)]
     let stdout_task = if runner.force_stdout_read_failure {
         tokio::spawn(async {
@@ -294,10 +325,10 @@ async fn worker(
             Err(())
         })
     } else {
-        tokio::spawn(drain(stdout, MAX_STDOUT_BYTES))
+        tokio::spawn(drain(stdout, stdout_limit))
     };
     #[cfg(not(test))]
-    let stdout_task = tokio::spawn(drain(stdout, MAX_STDOUT_BYTES));
+    let stdout_task = tokio::spawn(drain(stdout, stdout_limit));
     let mut stdout_task = Some(stdout_task);
     let mut stderr_task = Some(tokio::spawn(drain(stderr, MAX_STDERR_BYTES)));
     let expires = Instant::now() + runner.deadline;
@@ -311,7 +342,17 @@ async fn worker(
             let stdout = stdout_bytes.take().expect("checked");
             let stderr = stderr_bytes.take().expect("checked");
             return if status.success() {
-                Ok(Output { stdout })
+                Ok(Output {
+                    stdout,
+                    expired: false,
+                })
+            } else if matches!(operation, Operation::StatusList { .. })
+                && expired(&String::from_utf8_lossy(&stderr).to_ascii_lowercase())
+            {
+                Ok(Output {
+                    stdout: Vec::new(),
+                    expired: true,
+                })
             } else {
                 Err(if matches!(operation, Operation::Mutation) {
                     Error::MutationOutcomeUnknown
@@ -418,7 +459,7 @@ fn operation_failure(operation: Operation, dispatched: bool) -> Error {
     match (operation, dispatched) {
         (Operation::Mutation, true) => Error::MutationOutcomeUnknown,
         (Operation::Mutation, false) => Error::MutationRejected,
-        (Operation::Query, _) => Error::UpstreamUnavailable,
+        (Operation::Query | Operation::StatusList { .. }, _) => Error::UpstreamUnavailable,
     }
 }
 

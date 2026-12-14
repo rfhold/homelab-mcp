@@ -18,7 +18,7 @@ const MAX_CURSOR_BYTES: usize = 512;
 const MAX_WATCH_KINDS: usize = 7;
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const STREAM_LIFETIME: Duration = Duration::from_secs(300);
-static STREAMS: Semaphore = Semaphore::const_new(64);
+pub(super) static STREAMS: Semaphore = Semaphore::const_new(64);
 static CURSOR_KEY: OnceLock<Option<hmac::Key>> = OnceLock::new();
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
@@ -199,7 +199,7 @@ pub(super) async fn stream(
     }
 }
 
-async fn send(
+pub(super) async fn send(
     context: &ServerContext,
     deadline: tokio::time::Instant,
     message: McpEventMessage,

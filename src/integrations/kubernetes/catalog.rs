@@ -1,8 +1,11 @@
 use std::{collections::BTreeMap, future::Future};
 
+use serde_json::Value;
+
 use super::{
-    ChangeSubscription, Error, KubernetesClient, KubernetesConfig,
+    ChangeSubscription, Error, KubernetesClient, KubernetesConfig, ResourceChange,
     actions::{ExecCommand, QueryCommand, ResourceKind, valid_catalog_name},
+    client::{StatusList, normalize_status_item},
     normalize::{ClusterCatalog, ExecResult, ListMetadata, QueryResult},
     watch::WatchRegistry,
 };
@@ -53,6 +56,67 @@ impl KubernetesCatalog {
                 truncated: false,
             },
         })
+    }
+
+    pub(crate) fn contains_cluster(&self, cluster: &str) -> bool {
+        self.clients.contains_key(cluster)
+    }
+
+    pub(crate) async fn status_list(
+        &self,
+        cluster: &str,
+        kind: ResourceKind,
+    ) -> Result<StatusList, Error> {
+        self.status_list_projected(cluster, kind, |value| normalize_status_item(kind, value))
+            .await
+    }
+
+    pub(crate) async fn status_list_projected(
+        &self,
+        cluster: &str,
+        kind: ResourceKind,
+        project: impl Fn(&Value) -> Result<Value, Error>,
+    ) -> Result<StatusList, Error> {
+        use ResourceKind::*;
+        if !ResourceKind::EXPLORER_KINDS.contains(&kind)
+            && !matches!(
+                kind,
+                Node | Service
+                    | Ingress
+                    | Gateway
+                    | HttpRoute
+                    | EndpointSlice
+                    | Certificate
+                    | PersistentVolumeClaim
+                    | StorageClass
+                    | Event
+                    | CephCluster
+                    | CephBlockPool
+                    | HorizontalPodAutoscaler
+                    | PodDisruptionBudget
+            )
+        {
+            return Err(Error::InvalidArguments);
+        }
+        self.client(cluster)?.status_list(kind, project).await
+    }
+
+    pub(crate) async fn status_watch(
+        &self,
+        cluster: &str,
+        kind: ResourceKind,
+        revision: String,
+        shutdown: impl Future<Output = ()>,
+        changed: impl FnMut(Option<(ResourceChange, Option<Value>)>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        super::watch::status_watch(
+            self.client(cluster)?.watch_runner(),
+            kind,
+            revision,
+            shutdown,
+            changed,
+        )
+        .await
     }
 
     pub(crate) async fn subscribe_changes(

@@ -9,4 +9,5 @@ pub mod oauth;
 pub mod observability;
 pub mod profiling;
 pub mod services;
+mod status;
 mod tool_error;

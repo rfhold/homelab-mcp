@@ -199,6 +199,14 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
         (kind == ResourceKind::Pod).then(|| normalize_container_statuses(value));
     let mut details = BTreeMap::new();
     let mut details_truncated = false;
+    if explorer_kind && kind != ResourceKind::Pod {
+        add_number(&mut details, "generation", metadata.get("generation"));
+        add_number(
+            &mut details,
+            "observed_generation",
+            value.pointer("/status/observedGeneration"),
+        );
+    }
     match kind {
         ResourceKind::Deployment | ResourceKind::StatefulSet | ResourceKind::ReplicaSet => {
             add_number(
@@ -216,6 +224,11 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
                 "available_replicas",
                 value.pointer("/status/availableReplicas"),
             );
+            add_number(
+                &mut details,
+                "updated_replicas",
+                value.pointer("/status/updatedReplicas"),
+            );
         }
         ResourceKind::DaemonSet => {
             add_number(
@@ -227,6 +240,11 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
                 &mut details,
                 "ready_nodes",
                 value.pointer("/status/numberReady"),
+            );
+            add_number(
+                &mut details,
+                "updated_nodes",
+                value.pointer("/status/updatedNumberScheduled"),
             );
         }
         ResourceKind::Job => {
@@ -254,6 +272,33 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
             );
         }
         ResourceKind::Pod => {
+            let containers = value
+                .pointer("/spec/containers")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            details_truncated |= containers.len() > 16;
+            for container in containers.iter().take(16) {
+                let Some(name) = container
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| valid_namespace(name))
+                else {
+                    continue;
+                };
+                for (path, label) in [
+                    ("/resources/requests/cpu", "cpu_request"),
+                    ("/resources/limits/cpu", "cpu_limit"),
+                    ("/resources/requests/memory", "memory_request"),
+                    ("/resources/limits/memory", "memory_limit"),
+                ] {
+                    add_quantity(
+                        &mut details,
+                        &format!("{name}_{label}"),
+                        container.pointer(path),
+                    );
+                }
+            }
             add_token(&mut details, "node", value.pointer("/spec/nodeName"), 253);
             add_token(&mut details, "pod_ip", value.pointer("/status/podIP"), 64);
             add_number(
@@ -371,6 +416,24 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
             );
         }
         ResourceKind::HorizontalPodAutoscaler => {
+            add_token(
+                &mut details,
+                "target_kind",
+                value.pointer("/spec/scaleTargetRef/kind"),
+                64,
+            );
+            add_token(
+                &mut details,
+                "target_name",
+                value.pointer("/spec/scaleTargetRef/name"),
+                253,
+            );
+            add_token(
+                &mut details,
+                "target_api_version",
+                value.pointer("/spec/scaleTargetRef/apiVersion"),
+                64,
+            );
             add_number(
                 &mut details,
                 "current_replicas",

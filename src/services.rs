@@ -105,6 +105,8 @@ pub struct Services {
     pub(crate) ceph: CephCatalog,
     pub(crate) inventory: Arc<dyn InventoryService>,
     pub(crate) deploys: Arc<dyn DeployService>,
+    pub(crate) status: Arc<crate::status::Status>,
+    pub(crate) alert_journal: Option<crate::status::journal::Journal>,
 }
 
 impl Services {
@@ -199,8 +201,10 @@ impl Services {
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             )?,
-            inventory: Arc::new(MachineRepository::new(pool)),
+            inventory: Arc::new(MachineRepository::new(pool.clone())),
             deploys: Arc::new(deploys),
+            status: Arc::default(),
+            alert_journal: Some(crate::status::journal::Journal::new(pool)),
         })
     }
 
@@ -213,6 +217,19 @@ impl Services {
             ceph: CephCatalog::disabled_for_test(),
             inventory: Arc::new(InertInventory),
             deploys: Arc::new(InertDeploys),
+            status: Arc::default(),
+            alert_journal: None,
+        }
+    }
+
+    pub async fn observe_alerts(&self) {
+        if let Some(journal) = &self.alert_journal
+            && journal
+                .observe(|| crate::status::alert_observation(self))
+                .await
+                .is_err()
+        {
+            tracing::warn!("alert journal observation failed");
         }
     }
 }

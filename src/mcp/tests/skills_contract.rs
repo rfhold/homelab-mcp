@@ -281,6 +281,9 @@ async fn resource_discovery_and_error_routes_are_exact() {
         "homelab://tekton/workflows",
         "homelab://machines",
         "homelab://deploys",
+        "homelab://status/overview",
+        "homelab://status/alerts",
+        "homelab://status/alerts/history",
     ];
     let (_, listed) = post_mcp(
         &endpoint,
@@ -303,8 +306,31 @@ async fn resource_discovery_and_error_routes_are_exact() {
     .await;
     let mut expected_templates = expected
         .iter()
+        .filter(|uri| !uri.starts_with("homelab://status/"))
         .map(|uri| format!("{uri}{{?input,filter}}"))
         .collect::<Vec<_>>();
+    expected_templates.extend(
+        [
+            "alerts/{episode}",
+            "clusters/{cluster}/nodes",
+            "clusters/{cluster}/nodes/{node}",
+            "clusters/{cluster}/series",
+            "clusters/{cluster}/pods/{namespace}/{pod}/logs",
+            "clusters/{cluster}/activity",
+            "clusters/{cluster}/traffic",
+            "clusters/{cluster}/traffic/{id}",
+            "clusters/{cluster}/storage",
+            "clusters/{cluster}/storage/{id}",
+            "clusters/{cluster}/workloads/{kind}",
+            "clusters/{cluster}/objects/{kind}/{namespace}/{name}",
+            "clusters/{cluster}/objects/pod/{namespace}/{pod}/relations",
+            "clusters/{cluster}/search",
+            "overview",
+            "alerts",
+            "alerts/history",
+        ]
+        .map(|path| format!("homelab://status/{path}{{?input,filter}}")),
+    );
     expected_templates.extend([
         "homelab://kubernetes/capabilities/{cluster}{?input,filter}".to_owned(),
         "homelab://grafana/dashboards/{uid}{?input,filter}".to_owned(),

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     future::Future,
     path::PathBuf,
@@ -14,6 +14,7 @@ use std::{
 use chrono::{SecondsFormat, Utc};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
+use tokio::time::{Instant, timeout_at};
 
 use super::{
     Error,
@@ -25,12 +26,26 @@ use super::{
         self, Capability, CapabilityCatalog, Cluster, ExecResult, ListMetadata, PodLogs,
         QueryResult, ResourceList,
     },
-    runner::{Operation, Runner, raw_get},
+    runner::{Operation, Runner, STATUS_LIST_PAGE_BYTES, raw_get},
 };
 
 const MAX_PAGES: usize = 5;
 const MAX_INSPECTED: usize = 500;
+const STATUS_PAGE_SIZE: usize = 100;
+const STATUS_PAGES: usize = 30;
+const STATUS_ITEMS: usize = 2_500;
+const STATUS_WIRE_BYTES: usize = 24 * 1024 * 1024;
+const STATUS_PROJECTED_BYTES: usize = 6 * 1024 * 1024;
+const STATUS_DEADLINE: Duration = Duration::from_secs(12);
 static TRIGGER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+pub(crate) struct StatusList {
+    pub items: Vec<Value>,
+    pub pages: usize,
+    pub resource_version: Option<String>,
+    pub boundary: Option<&'static str>,
+}
 
 #[derive(Debug, Clone)]
 pub struct KubernetesConfig {
@@ -110,6 +125,130 @@ impl KubernetesClient {
 
     pub(super) fn watch_runner(&self) -> Runner {
         self.runner.clone()
+    }
+
+    pub(super) async fn status_list(
+        &self,
+        kind: ResourceKind,
+        project: impl Fn(&Value) -> Result<Value, Error>,
+    ) -> Result<StatusList, Error> {
+        let base = object_path(kind, None, None)?;
+        let deadline = Instant::now() + STATUS_DEADLINE;
+        let mut list = StatusList {
+            items: Vec::new(),
+            pages: 0,
+            resource_version: None,
+            boundary: None,
+        };
+        let mut continuation = None::<String>;
+        let mut seen = HashSet::new();
+        let mut identities = BTreeSet::new();
+        let mut uids = BTreeSet::new();
+        let mut wire_bytes = 0;
+        let mut projected_bytes = 0;
+        let mut restarted = false;
+        list.boundary = 'walk: loop {
+            if list.pages == STATUS_PAGES {
+                break Some("page_limit");
+            }
+            if list.items.len() == STATUS_ITEMS {
+                break Some("item_limit");
+            }
+            if wire_bytes >= STATUS_WIRE_BYTES {
+                break Some("byte_limit");
+            }
+            if Instant::now() >= deadline {
+                break Some("time_limit");
+            }
+            let requested = STATUS_PAGE_SIZE.min(STATUS_ITEMS - list.items.len());
+            let mut path = format!("{base}?limit={requested}");
+            if let Some(token) = &continuation {
+                path.push_str("&continue=");
+                path.push_str(&encode(token));
+            }
+            let remaining_bytes = STATUS_WIRE_BYTES - wire_bytes;
+            let result =
+                timeout_at(deadline, self.runner.status_page(&path, remaining_bytes)).await;
+            let page = match result {
+                Ok(Ok(page)) => page,
+                Ok(Err(Error::ResponseTooLarge)) if remaining_bytes < STATUS_LIST_PAGE_BYTES => {
+                    break Some("byte_limit");
+                }
+                Ok(Err(Error::ResponseTooLarge)) => break Some("page_byte_limit"),
+                Ok(Err(Error::Timeout)) | Err(_) => break Some("time_limit"),
+                Ok(Err(error)) => return Err(error),
+            };
+            list.pages += 1;
+            if page.expired {
+                if continuation.is_none() {
+                    return Err(Error::InvalidResponse);
+                }
+                list.items.clear();
+                list.resource_version = None;
+                if restarted {
+                    break Some("continuation_expired");
+                }
+                restarted = true;
+                continuation = None;
+                seen.clear();
+                identities.clear();
+                uids.clear();
+                projected_bytes = 0;
+                continue;
+            }
+            wire_bytes += page.stdout.len();
+            let wrapper = parse_json(&page.stdout)?;
+            let metadata = wrapper
+                .get("metadata")
+                .and_then(Value::as_object)
+                .ok_or(Error::InvalidResponse)?;
+            let revision = metadata
+                .get("resourceVersion")
+                .and_then(Value::as_str)
+                .ok_or(Error::InvalidResponse)
+                .and_then(super::watch::version)?;
+            if list
+                .resource_version
+                .get_or_insert_with(|| revision.to_owned())
+                != revision
+            {
+                return Err(Error::InvalidResponse);
+            }
+            let items = wrapper
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or(Error::InvalidResponse)?;
+            if items.len() > requested {
+                return Err(Error::InvalidResponse);
+            }
+            continuation = continuation_token(metadata.get("continue"))?;
+            if let Some(token) = &continuation
+                && !seen.insert(token.clone())
+            {
+                return Err(Error::InvalidResponse);
+            }
+            for item in items {
+                let identity = status_identity(kind, item)?;
+                if !identities.insert((identity.0.to_owned(), identity.1.to_owned()))
+                    || !uids.insert(identity.2.to_owned())
+                {
+                    return Err(Error::InvalidResponse);
+                }
+                let value = project(item)?;
+                projected_bytes += projected_size(&value);
+                if projected_bytes > STATUS_PROJECTED_BYTES {
+                    break 'walk Some("memory_limit");
+                }
+                if Instant::now() >= deadline {
+                    break 'walk Some("time_limit");
+                }
+                list.items.push(value);
+            }
+            if continuation.is_none() {
+                break (Instant::now() >= deadline).then_some("time_limit");
+            }
+        };
+        Ok(list)
     }
 
     #[cfg(test)]
@@ -357,16 +496,7 @@ impl KubernetesClient {
                 return Err(Error::InvalidResponse);
             }
             items.extend(page.iter().take(remaining).cloned());
-            continuation = match metadata.get("continue") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(value)) if value.is_empty() => None,
-                Some(Value::String(value))
-                    if value.len() <= 4096 && !value.chars().any(char::is_control) =>
-                {
-                    Some(value.clone())
-                }
-                Some(_) => return Err(Error::InvalidResponse),
-            };
+            continuation = continuation_token(metadata.get("continue"))?;
             let Some(token) = continuation.as_ref() else {
                 break;
             };
@@ -418,6 +548,68 @@ impl KubernetesClient {
             .await
             .map(|output| output.stdout)
     }
+}
+
+fn continuation_token(value: Option<&Value>) -> Result<Option<String>, Error> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) if value.is_empty() => Ok(None),
+        Some(Value::String(value))
+            if value.len() <= 4096 && !value.chars().any(char::is_control) =>
+        {
+            Ok(Some(value.clone()))
+        }
+        Some(_) => Err(Error::InvalidResponse),
+    }
+}
+
+fn status_identity(kind: ResourceKind, item: &Value) -> Result<(&str, &str, &str), Error> {
+    let metadata = item.get("metadata").ok_or(Error::InvalidResponse)?;
+    let name = metadata
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| super::actions::valid_object_name(name))
+        .ok_or(Error::InvalidResponse)?;
+    let namespace = match (kind.namespaced(), metadata.get("namespace")) {
+        (true, Some(Value::String(namespace))) if super::actions::valid_namespace(namespace) => {
+            namespace
+        }
+        (false, None) => "",
+        _ => return Err(Error::InvalidResponse),
+    };
+    let uid = normalize::normalized_uid(metadata).ok_or(Error::InvalidResponse)?;
+    if let Some(expected) = kind.explorer_wire_kind()
+        && (item.get("kind").is_some_and(|value| value != expected)
+            || item
+                .get("apiVersion")
+                .is_some_and(|value| value != kind.mapping().1))
+    {
+        return Err(Error::InvalidResponse);
+    }
+    Ok((namespace, name, uid))
+}
+
+pub(super) fn normalize_status_item(kind: ResourceKind, item: &Value) -> Result<Value, Error> {
+    serde_json::to_value(normalize::resource(kind, item)?).map_err(|_| Error::InvalidResponse)
+}
+
+fn projected_size(value: &Value) -> usize {
+    // Include container/node overhead, independent of the wire and object-count ceilings.
+    let payload = match value {
+        Value::String(string) => string.capacity(),
+        Value::Array(items) => {
+            items.iter().map(projected_size).sum::<usize>()
+                + items.capacity() * std::mem::size_of::<Value>()
+        }
+        Value::Object(entries) => entries
+            .iter()
+            .map(|(key, value)| {
+                key.capacity() + 3 * std::mem::size_of::<String>() + projected_size(value)
+            })
+            .sum(),
+        _ => 0,
+    };
+    std::mem::size_of::<Value>() + payload
 }
 
 fn static_kubeconfig_tokens(path: &PathBuf) -> Vec<String> {
@@ -920,6 +1112,92 @@ mod tests {
         assert_eq!(result.metadata.pages, 5);
         assert_eq!(result.metadata.inspected, 500);
         assert!(result.metadata.source_truncated);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_list_restarts_expired_walk_without_reusing_rows_or_revision() {
+        let state = std::env::temp_dir().join(format!("status-page-{}", uuid::Uuid::new_v4()));
+        let (client, path) = client(&format!(
+            r#"case "$*" in
+            *continue=stale*)
+                : > '{}'
+                printf '%s' 'Error from server (ResourceExpired): continue parameter is too old' >&2
+                exit 1 ;;
+            *continue=fresh%2Ftoken*)
+                printf '%s' '{{"metadata":{{"resourceVersion":"20"}},"items":[{{"metadata":{{"namespace":"ns","name":"second","uid":"second"}}}}]}}' ;;
+            *) if [ -e '{}' ]; then
+                printf '%s' '{{"metadata":{{"resourceVersion":"20","continue":"fresh/token"}},"items":[{{"metadata":{{"namespace":"ns","name":"replacement","uid":"replacement"}}}}]}}'
+            else
+                printf '%s' '{{"metadata":{{"resourceVersion":"10","continue":"stale"}},"items":[{{"metadata":{{"namespace":"ns","name":"expired","uid":"expired"}}}}]}}'
+            fi ;;
+        esac"#,
+            state.display(),
+            state.display()
+        ));
+        let list = client
+            .status_list(ResourceKind::Pod, |value| {
+                normalize_status_item(ResourceKind::Pod, value)
+            })
+            .await
+            .unwrap();
+        assert_eq!(list.pages, 4);
+        assert_eq!(list.resource_version.as_deref(), Some("20"));
+        assert_eq!(list.boundary, None);
+        assert_eq!(
+            list.items
+                .iter()
+                .map(|item| item["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["replacement", "second"]
+        );
+        fs::remove_file(state).unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_list_rejects_revision_drift_and_repeated_tokens() {
+        for second_revision in ["1", "2"] {
+            let (client, path) = client(&format!(
+                r#"case "$*" in
+                    *continue=again*) revision={second_revision} ;;
+                    *) revision=1 ;;
+                esac
+                printf '%s' '{{"metadata":{{"resourceVersion":"'"$revision"'","continue":"again"}},"items":[]}}'"#
+            ));
+            let error = client
+                .status_list(ResourceKind::Pod, |value| {
+                    normalize_status_item(ResourceKind::Pod, value)
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error, Error::InvalidResponse);
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn status_list_reports_page_and_projection_ceilings() {
+        let (client, path) = client(
+            r#"printf '{"metadata":{"resourceVersion":"10"},"items":[{"metadata":{"name":"pod","namespace":"ns","uid":"pod-uid"}}]}'"#,
+        );
+        let list = client
+            .status_list(ResourceKind::Pod, |_| {
+                Ok(Value::String("x".repeat(STATUS_PROJECTED_BYTES)))
+            })
+            .await
+            .unwrap();
+        assert!(list.items.is_empty());
+        assert_eq!(list.boundary, Some("memory_limit"));
+        fs::remove_file(path).unwrap();
+
+        let (large, path) = self::client("exec /usr/bin/head -c 1048577 /dev/zero");
+        let list = large
+            .status_list(ResourceKind::Pod, |_| unreachable!())
+            .await
+            .unwrap();
+        assert!(list.items.is_empty());
+        assert_eq!(list.boundary, Some("page_byte_limit"));
         fs::remove_file(path).unwrap();
     }
 

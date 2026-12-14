@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
+    future::Future,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use super::{
     Error,
     actions::{ResourceKind, valid_namespace, valid_object_name},
-    client::{encode, object_path},
+    client::{encode, normalize_status_item, object_path},
     normalize::normalized_uid,
     runner::Runner,
 };
@@ -29,6 +30,58 @@ const IDLE_RETENTION: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_millis(250);
 const WATCH_FAILURE_LIMIT: u8 = 3;
 static WATCH_CAPACITY: Semaphore = Semaphore::const_new(MAX_WATCHES);
+static STATUS_WATCH_CAPACITY: Semaphore = Semaphore::const_new(4);
+
+pub(super) async fn status_watch(
+    runner: Runner,
+    kind: ResourceKind,
+    mut revision: String,
+    shutdown: impl Future<Output = ()>,
+    mut change: impl FnMut(Option<(ResourceChange, Option<Value>)>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if !ResourceKind::EXPLORER_KINDS.contains(&kind) {
+        return Err(Error::InvalidArguments);
+    }
+    version(&revision)?;
+    let _status = STATUS_WATCH_CAPACITY
+        .try_acquire()
+        .map_err(|_| Error::CapacityExhausted)?;
+    let _process = WATCH_CAPACITY
+        .try_acquire()
+        .map_err(|_| Error::CapacityExhausted)?;
+    let base = object_path(kind, None, None)?;
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let path = format!(
+            "{base}?watch=true&allowWatchBookmarks=true&timeoutSeconds=20&resourceVersion={}",
+            encode(&revision)
+        );
+        let started = Instant::now();
+        runner
+            .watch_raw(&path, shutdown.as_mut(), |bytes| {
+                let (next, changed) = decode_frame(bytes, kind, "*")?;
+                if let Some(changed) = changed {
+                    let item = if changed.operation == ChangeOperation::Deleted {
+                        None
+                    } else {
+                        let frame: Value =
+                            serde_json::from_slice(bytes).map_err(|_| Error::InvalidResponse)?;
+                        Some(normalize_status_item(kind, &frame["object"])?)
+                    };
+                    change(Some((changed, item)))?;
+                } else {
+                    change(None)?;
+                }
+                revision = next;
+                Ok(())
+            })
+            .await?;
+        if started.elapsed() < Duration::from_secs(19) {
+            return Err(Error::UpstreamUnavailable);
+        }
+        change(None)?;
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Scope {
@@ -141,6 +194,12 @@ pub(crate) struct ResourceChange {
     pub namespace: String,
     pub name: String,
     pub uid: String,
+}
+
+impl ResourceChange {
+    pub(crate) fn is_added(&self) -> bool {
+        self.operation == ChangeOperation::Added
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,7 +536,7 @@ fn list_version(bytes: &[u8]) -> Result<String, Error> {
     version(&list.metadata.resource_version).map(str::to_owned)
 }
 
-fn version(value: &str) -> Result<&str, Error> {
+pub(super) fn version(value: &str) -> Result<&str, Error> {
     if value.is_empty() || value.len() > 256 || value == "0" || value.chars().any(char::is_control)
     {
         return Err(Error::InvalidResponse);
@@ -516,6 +575,7 @@ fn decode_frame(
         "ERROR" => {
             // A 410 (including Expired) and other terminal Status objects require a new LIST.
             return match object.code {
+                Some(401 | 403) => Err(Error::Unauthorized),
                 Some(429 | 500..=599) => Err(Error::UpstreamUnavailable),
                 _ => Err(Error::InvalidResponse),
             };

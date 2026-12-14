@@ -76,6 +76,74 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const STATUS_RESOURCES: &[(&str, &str)] = &[
+    (
+        "homelab://status/overview",
+        "Fleet status and source freshness",
+    ),
+    ("homelab://status/alerts", "Current Grafana alert instances"),
+    (
+        "homelab://status/alerts/history",
+        "Observed alert history and coverage gaps",
+    ),
+];
+
+const STATUS_TEMPLATES: &[(&str, &str)] = &[
+    ("homelab://status/alerts/{episode}", "Exact alert episode"),
+    (
+        "homelab://status/clusters/{cluster}/nodes",
+        "Node metric summaries",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/nodes/{node}",
+        "Exact node status",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/series",
+        "Bounded history for a fixed metric bundle",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/pods/{namespace}/{pod}/logs",
+        "Exact Pod UID and container log tail",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/activity",
+        "Bounded Kubernetes warning and rollout activity",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/traffic",
+        "Ingress, Gateway and Service topology",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/traffic/{id}",
+        "Exact traffic topology item",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/storage",
+        "Claims, filesystems and Ceph status",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/storage/{id}",
+        "Exact storage topology item",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/workloads/{kind}",
+        "Paginated live workload inventory",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/objects/{kind}/{namespace}/{name}",
+        "Exact workload and owner chain",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/objects/pod/{namespace}/{pod}/relations",
+        "Verified Pod service and claim references",
+    ),
+    (
+        "homelab://status/clusters/{cluster}/search",
+        "Paginated cluster workload search",
+    ),
+];
+
 const NAMESPACES: &str = "homelab://kubernetes/clusters/{cluster}/namespaces";
 const CLUSTER_WORKLOADS: &str = "homelab://kubernetes/clusters/{cluster}/workloads/{kind}";
 const WORKLOADS: &str =
@@ -116,7 +184,7 @@ impl ServerHandler for ResourceHandler {
             .events()
     }
     fn instructions(&self) -> Option<String> {
-        Some("Discover catalogs and Kubernetes snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter query parameters. Kubernetes change notices use events/list and events/stream. Live queries, logs, runs and observability use query. Mutations use create, execute or destroy.".into())
+        Some("Discover catalogs, Kubernetes snapshots and dashboard status with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter query parameters. Kubernetes and status change notices use events/list and events/stream. General live queries, logs, runs and observability use query. Mutations use create, execute or destroy.".into())
     }
     fn list_tools(
         &self,
@@ -140,13 +208,31 @@ impl ServerHandler for ResourceHandler {
         cursor: Option<String>,
         _: ServerContext,
     ) -> BoxFuture<ServerResult<McpEventList>> {
-        Box::pin(async move { super::kubernetes_events::list(cursor) })
+        Box::pin(async move {
+            let mut list = super::kubernetes_events::list(cursor)?;
+            list.events.extend(super::status_events::definitions());
+            Ok(list)
+        })
     }
     fn stream_events(
         &self,
         request: McpEventStreamRequest,
         context: ServerContext,
     ) -> BoxFuture<ServerResult<()>> {
+        if request.name == super::status_events::NAME {
+            return Box::pin(super::status_events::stream(
+                self.0.clone(),
+                request,
+                context,
+            ));
+        }
+        if request.name == super::status_events::ALERT {
+            return Box::pin(super::status_events::alert_stream(
+                self.0.clone(),
+                request,
+                context,
+            ));
+        }
         Box::pin(super::kubernetes_events::stream(
             self.0.clone(),
             request,
@@ -166,6 +252,9 @@ impl ServerHandler for ResourceHandler {
                     .map(|(uri, name, description)| {
                         mcp::progressive::action_resource_definition(uri, name, description)
                     })
+                    .chain(STATUS_RESOURCES.iter().map(|(uri, name)| {
+                        mcp::progressive::action_resource_definition(uri, name, name)
+                    }))
                     .collect(),
                 next_cursor: None,
             })
@@ -190,6 +279,28 @@ impl ServerHandler for ResourceHandler {
                     )
                 })
                 .collect::<Vec<_>>();
+            resource_templates.extend(STATUS_TEMPLATES.iter().chain(STATUS_RESOURCES).map(
+                |(uri, name)| {
+                    let description = if uri.ends_with("/logs") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::LogInput>())
+                    } else if uri.ends_with("/history") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::AlertHistoryInput>())
+                    } else if uri.ends_with("/activity") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::ActivityInput>())
+                    } else if uri.ends_with("/series") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::SeriesInput>())
+                    } else if uri.ends_with("/workloads/{kind}") || uri.ends_with("/search") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::InventoryPageInput>())
+                    } else if uri.ends_with("/{name}") || uri.ends_with("/relations") {
+                        format!("{name}. Input schema: {}", mcp::progressive::json_schema_for::<crate::status::InventoryObjectInput>())
+                    } else {
+                        format!("{name}. Input schema: {}", json!({"type":"object","additionalProperties":false}))
+                    };
+                    mcp::progressive::action_resource_template_definition(
+                        &format!("{uri}{{?input,filter}}"), name, &description,
+                    )
+                },
+            ));
             resource_templates.extend(TEMPLATES.iter().map(|(uri, name, description)| {
                 let description = format!(
                     "{description} Identity is bound by the path and must not be repeated in input. Input schema: {}",
@@ -252,6 +363,28 @@ impl ServerHandler for ResourceHandler {
                 return Ok(result);
             }
             let (route, mut input, filter) = parse_uri(&uri)?;
+            if let Some(status) = route.strip_prefix("status/") {
+                let principal = context
+                    .authorization()
+                    .map(|auth| auth.principal_id.as_str())
+                    .ok_or_else(|| {
+                        ServerError::invalid_params("authenticated status read required")
+                    })?;
+                let parts = status
+                    .split('/')
+                    .take(8)
+                    .map(identity)
+                    .collect::<ServerResult<Vec<_>>>()?;
+                let parts: Vec<_> = parts.iter().map(|part| part.as_ref()).collect();
+                let value = tokio::select! {
+                    () = context.cancelled() => return Err(ServerError::internal("status read cancelled")),
+                    result = crate::status::read(&handler.services, &parts, input, principal) =>
+                        result.map_err(ServerError::invalid_params)?,
+                };
+                let projected =
+                    mcp::progressive::tool_result(json!({"result":value}), filter.as_deref())?;
+                return mcp::progressive::action_resource_result(uri, projected);
+            }
             macro_rules! read {
                 ($method:ident) => {
                     handler.$method(decode(input)?, context).await?
