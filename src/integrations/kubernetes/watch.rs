@@ -62,7 +62,7 @@ impl WatchRegistry {
         kinds: &[ResourceKind],
         runner: Runner,
     ) -> Result<ChangeSubscription, Error> {
-        if !valid_namespace(namespace)
+        if (namespace != "*" && !valid_namespace(namespace))
             || kinds.is_empty()
             || kinds.len() > ResourceKind::EXPLORER_KINDS.len()
             || kinds.iter().any(|kind| kind.explorer_wire_kind().is_none())
@@ -103,7 +103,13 @@ impl WatchRegistry {
         let paths = scope
             .kinds
             .iter()
-            .map(|kind| object_path(*kind, Some(&scope.namespace), None))
+            .map(|kind| {
+                object_path(
+                    *kind,
+                    (scope.namespace != "*").then_some(scope.namespace.as_str()),
+                    None,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let group = Arc::new(Group::new(scope.kinds.len()));
         let subscription = group.subscribe().expect("new group is open");
@@ -526,7 +532,12 @@ fn decode_frame(
     let Some(operation) = operation else {
         return Ok((resource_version.to_owned(), None));
     };
-    if metadata.get("namespace").and_then(Value::as_str) != Some(namespace)
+    let object_namespace = metadata
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|value| valid_namespace(value))
+        .ok_or(Error::InvalidResponse)?;
+    if (namespace != "*" && object_namespace != namespace)
         || object
             .kind
             .as_deref()
@@ -549,7 +560,7 @@ fn decode_frame(
         Some(ResourceChange {
             operation,
             kind,
-            namespace: namespace.to_owned(),
+            namespace: object_namespace.to_owned(),
             name: name.to_owned(),
             uid: uid.to_owned(),
         }),

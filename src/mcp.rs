@@ -2656,7 +2656,7 @@ mod tests {
         )
         .await;
         let templates = templates["result"]["resourceTemplates"].as_array().unwrap();
-        assert_eq!(templates.len(), 14);
+        assert_eq!(templates.len(), 15);
         assert!(templates.iter().all(|template| {
             template["description"]
                 .as_str()

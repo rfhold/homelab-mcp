@@ -53,6 +53,7 @@ struct WatchInput {
     #[schemars(length(min = 1, max = 63))]
     cluster: String,
     #[schemars(length(min = 1, max = 63))]
+    /// An exact namespace, or "*" for all namespaces in the selected cluster.
     namespace: String,
     #[schemars(length(min = 1, max = 7))]
     kinds: Vec<WorkloadKind>,
@@ -65,7 +66,7 @@ pub(super) fn list(cursor: Option<String>) -> ServerResult<McpEventList> {
     Ok(McpEventList {
         events: vec![McpEventDefinition {
             name: NAME.into(),
-            description: Some("Workload change notices for one Kubernetes namespace. Read its snapshot after a replay gap.".into()),
+            description: Some("Workload change notices for one Kubernetes namespace or all namespaces in a cluster. Read a snapshot after a replay gap.".into()),
             input_schema: mcp::progressive::json_schema_for::<WatchInput>().as_object().cloned(),
             payload_schema: mcp::progressive::json_schema_for::<
                 crate::integrations::kubernetes::ResourceChange,

@@ -662,6 +662,31 @@ impl ResourceQueryInput {
 }
 
 impl ResourceQuery {
+    pub(crate) fn cluster_workloads(
+        cluster: String,
+        kind: ResourceKind,
+        limit: Option<u16>,
+    ) -> Result<QueryCommand, ValidationError> {
+        let query = Self {
+            kind,
+            namespace: None,
+            name: None,
+            labels: BTreeMap::new(),
+            limit: limit.unwrap_or(500),
+        };
+        if !valid_catalog_name(&cluster) || !query.is_cluster_workloads() || !query.is_valid() {
+            return Err(ValidationError);
+        }
+        Ok(QueryCommand::Resource { cluster, query })
+    }
+
+    fn is_cluster_workloads(&self) -> bool {
+        self.namespace.is_none()
+            && self.name.is_none()
+            && self.labels.is_empty()
+            && self.kind.explorer_wire_kind().is_some()
+    }
+
     pub(super) fn is_valid(&self) -> bool {
         self.namespace
             .as_ref()
@@ -670,14 +695,19 @@ impl ResourceQuery {
                 .name
                 .as_ref()
                 .is_none_or(|value| valid_object_name(value))
-            && self.kind.namespaced() == self.namespace.is_some()
+            && (self.kind.namespaced() == self.namespace.is_some() || self.is_cluster_workloads())
             && (self.name.is_none() || self.labels.is_empty())
             && self.labels.len() <= MAX_SELECTORS
             && self
                 .labels
                 .iter()
                 .all(|(key, value)| valid_label_key(key) && valid_label_value(value))
-            && (1..=100).contains(&self.limit)
+            && (1..=if self.is_cluster_workloads() {
+                500
+            } else {
+                100
+            })
+                .contains(&self.limit)
     }
 }
 

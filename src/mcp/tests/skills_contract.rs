@@ -310,6 +310,7 @@ async fn resource_discovery_and_error_routes_are_exact() {
         "homelab://grafana/dashboards/{uid}{?input,filter}".to_owned(),
         "homelab://kubernetes/clusters/{cluster}/namespaces{?input,filter}".to_owned(),
         "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}{?input,filter}".to_owned(),
+        "homelab://kubernetes/clusters/{cluster}/workloads/{kind}{?input,filter}".to_owned(),
         "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}{?input,filter}".to_owned(),
     ]);
     assert_eq!(
@@ -333,6 +334,9 @@ async fn resource_discovery_and_error_routes_are_exact() {
         "homelab://grafana/dashboards/dash-1?input=%7B%22uid%22%3A%22dash-1%22%7D",
         "homelab://kubernetes/capabilities/test?input=%7B%22cluster%22%3A%22test%22%7D",
         "homelab://kubernetes/clusters/test/namespaces/team/workloads/secret",
+        "homelab://kubernetes/clusters/test/workloads/secret",
+        "homelab://kubernetes/clusters/test/workloads/pod?input=%7B%22namespace%22%3A%22team%22%7D",
+        "homelab://kubernetes/clusters/test/workloads/pod?input=%7B%22limit%22%3A501%7D",
         "homelab://kubernetes/clusters/test/namespaces/team/workloads/pod?input=%7B%22namespace%22%3A%22other%22%7D",
         "homelab://kubernetes/clusters/test/namespaces/team/workloads/pod/object?input=%7B%22limit%22%3A1%7D",
     ] {
@@ -380,6 +384,8 @@ async fn collection_links_are_projectable_and_readable() {
     case "$argument" in
         --raw=/api/v1/namespaces\?*) printf '%s' '{"metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"demo"}}]}' ; exit 0 ;;
         --raw=/api/v1/namespaces/demo/pods\?*) printf '%s' '{"metadata":{"resourceVersion":"2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=100) printf '%s' '{"metadata":{"continue":"page2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=100\&continue=page2) printf '%s' '{"metadata":{},"items":[{"metadata":{"name":"prod-pod","namespace":"prod","uid":"prod-id"}}]}' ; exit 0 ;;
         --raw=/api/v1/namespaces/demo/pods/demo-pod) printf '%s' '{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}' ; exit 0 ;;
         --raw=/api/*) version=${argument#--raw=/api/} ;;
         --raw=/apis/*) version=${argument#--raw=/apis/} ;;
@@ -462,6 +468,11 @@ exit 1
             "homelab://kubernetes/clusters/test/namespaces",
             "/result/items/0/name",
             "demo",
+        ),
+        (
+            "homelab://kubernetes/clusters/test/workloads/pod",
+            "/result/items/1/namespace",
+            "prod",
         ),
         (
             "homelab://kubernetes/clusters/test/namespaces/demo/workloads/pod",
@@ -640,7 +651,7 @@ async fn authenticated_event_stream_delivers_workload_changes_and_rejects_foreig
         r#"#!/bin/sh
 for argument in "$@"; do
     case "$argument" in
-        --raw=*watch=true*)
+        --raw=/api/v1/pods\?watch=true*|--raw=/api/v1/namespaces/demo/pods\?watch=true*)
             printf '%s\n' '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"1"}}}'
             while [ ! -f '@EMIT@' ]; do /bin/sleep 0.02; done
             printf '%s\n' '{"type":"MODIFIED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id","resourceVersion":"2"}}}'
@@ -724,7 +735,7 @@ exit 1
     let mut params = json!({
         "_meta":client_meta,
         "name":"kubernetes.resource.changed",
-        "arguments":{"cluster":"test","namespace":"demo","kinds":["pod"]}
+        "arguments":{"cluster":"test","namespace":"*","kinds":["pod"]}
     });
     let mut response = post("owner", "events/stream", params.clone())
         .send()
@@ -756,10 +767,24 @@ exit 1
         frame(&mut replay, &mut buffer, "notifications/events/event").await["eventId"],
         event["eventId"]
     );
-    let mut foreign = post("other", "events/stream", params).send().await.unwrap();
+    let mut foreign = post("other", "events/stream", params.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(
         frame(
             &mut foreign,
+            &mut String::new(),
+            "notifications/events/active"
+        )
+        .await["truncated"],
+        true
+    );
+    params["arguments"]["namespace"] = json!("demo");
+    let mut exact = post("owner", "events/stream", params).send().await.unwrap();
+    assert_eq!(
+        frame(
+            &mut exact,
             &mut String::new(),
             "notifications/events/active"
         )

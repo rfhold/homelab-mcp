@@ -77,6 +77,7 @@ const TEMPLATES: &[(&str, &str, &str)] = &[
 ];
 
 const NAMESPACES: &str = "homelab://kubernetes/clusters/{cluster}/namespaces";
+const CLUSTER_WORKLOADS: &str = "homelab://kubernetes/clusters/{cluster}/workloads/{kind}";
 const WORKLOADS: &str =
     "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}";
 const WORKLOAD: &str =
@@ -92,12 +93,19 @@ struct SnapshotInput {
     labels: std::collections::BTreeMap<String, String>,
 }
 
+#[derive(serde::Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClusterSnapshotInput {
+    #[schemars(range(min = 1, max = 500))]
+    limit: Option<u16>,
+}
+
 impl ServerHandler for ResourceHandler {
     fn skill_catalog(&self) -> Option<Arc<SkillCatalog>> {
         Some(Arc::clone(&self.0.catalog))
     }
     fn server_info(&self) -> ServerInfo {
-        ServerInfo::new("homelab-mcp", "0.2.5")
+        ServerInfo::new("homelab-mcp", env!("CARGO_PKG_VERSION"))
             .with_description("Authenticated homelab resources and operations.")
     }
     fn capabilities(&self) -> ServerCapabilities {
@@ -201,6 +209,11 @@ impl ServerHandler for ResourceHandler {
                     "Bounded workload snapshot for one kind and namespace.",
                 ),
                 (
+                    CLUSTER_WORKLOADS,
+                    "Kubernetes workloads across namespaces",
+                    "Bounded cluster-wide snapshot for one workload kind.",
+                ),
+                (
                     WORKLOAD,
                     "Kubernetes workload",
                     "One exact normalized workload or Pod.",
@@ -208,6 +221,8 @@ impl ServerHandler for ResourceHandler {
             ] {
                 let schema = if uri == WORKLOAD {
                     json!({"type":"object","additionalProperties":false})
+                } else if uri == CLUSTER_WORKLOADS {
+                    mcp::progressive::json_schema_for::<ClusterSnapshotInput>()
                 } else {
                     mcp::progressive::json_schema_for::<SnapshotInput>()
                 };
@@ -255,6 +270,14 @@ impl ServerHandler for ResourceHandler {
                 _ if route.starts_with("kubernetes/clusters/") => match snapshot(&route, input)? {
                     Snapshot::List(input) => handler.kubernetes_resources(input, context).await?,
                     Snapshot::One(input) => handler.kubernetes_resource(input, context).await?,
+                    Snapshot::Cluster(cluster, kind, input) => {
+                        let query = crate::integrations::kubernetes::actions::ResourceQuery::cluster_workloads(
+                            cluster, kind.into(), input.limit,
+                        );
+                        handler
+                            .dispatch_kubernetes_query(query, "resource", context.cancelled())
+                            .await?
+                    }
                 },
                 _ if route.starts_with("kubernetes/capabilities/") => {
                     bind(
@@ -297,12 +320,24 @@ impl ServerHandler for ResourceHandler {
 enum Snapshot {
     List(ResourceListInput),
     One(ResourceGetInput),
+    Cluster(
+        String,
+        super::kubernetes_events::WorkloadKind,
+        ClusterSnapshotInput,
+    ),
 }
 
 fn snapshot(route: &str, mut input: Value) -> ServerResult<Snapshot> {
     let segments: Vec<_> = route.split('/').take(9).collect();
     let (cluster, namespace, kind, name) = match segments.as_slice() {
         ["kubernetes", "clusters", cluster, "namespaces"] => (*cluster, None, "namespace", None),
+        ["kubernetes", "clusters", cluster, "workloads", kind] => {
+            return Ok(Snapshot::Cluster(
+                identity(cluster)?.into_owned(),
+                decode(json!(identity(kind)?))?,
+                decode(input)?,
+            ));
+        }
         [
             "kubernetes",
             "clusters",
