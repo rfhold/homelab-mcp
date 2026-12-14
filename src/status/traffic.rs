@@ -316,9 +316,10 @@ impl<'a> Index<'a> {
             _ => None,
         };
         let mut truncated = false;
+        let mut ports_truncated = false;
         let mut remaining = MAX_ENDPOINTS;
         let external = service_type == Some("ExternalName");
-        let ports = limited(&spec["ports"], 32, &mut truncated)
+        let ports = limited(&spec["ports"], 32, &mut ports_truncated)
             .iter()
             .filter_map(|port| {
                 let number = port_number(&port["port"])?;
@@ -380,10 +381,11 @@ impl<'a> Index<'a> {
             json!({
                 "type":service_type,
                 "external_name":external.then(|| dns_name(&spec["externalName"])).flatten(),
-                "ports":ports, "traffic":{"state":"unavailable","scope":"service"},
+                 "ports":ports, "ports_truncated":ports_truncated,
+                 "traffic":{"state":"unavailable","scope":"service"},
                 "endpoint_inventory":if external {"external"} else if self.slices_observed {"observed"} else {"unavailable"},
             }),
-            truncated,
+            truncated || ports_truncated,
         )
     }
 }
@@ -879,7 +881,7 @@ pub(super) async fn telemetry(
 ) -> Result<(), &'static str> {
     if is_dns_name(cluster) && items.iter().any(|row| row["kind"] == "service") {
         for proxy in ["envoy", "traefik"] {
-            if proxy == "traefik" && !complete_services {
+            if proxy == "traefik" && !traefik_inventory_complete(items, complete_services) {
                 continue;
             }
             let (label, query) = backend_query(cluster, proxy);
@@ -1000,6 +1002,13 @@ fn backend_query(
         .validate()
         .expect("fixed backend query"),
     )
+}
+
+fn traefik_inventory_complete(items: &[Value], complete_services: bool) -> bool {
+    complete_services
+        && items
+            .iter()
+            .all(|item| item["kind"] != "service" || item["details"]["ports_truncated"] == false)
 }
 
 fn attach_backend_samples(items: &mut [Value], proxy: &str, label: &str, raw: &Value) {
@@ -1197,6 +1206,30 @@ mod tests {
         rows.iter()
             .find(|r| r["kind"] == kind && r["name"] == name)
             .unwrap()
+    }
+
+    #[test]
+    fn capped_service_ports_make_traefik_identity_ambiguous() {
+        let mut ports = (0..32)
+            .map(|i| json!({"name":format!("port-{i}"),"port":8000+i}))
+            .collect::<Vec<_>>();
+        ports.push(json!({"name":"https","port":443}));
+        let rows = build(&BTreeMap::from([(
+            "service",
+            vec![
+                object("c", "a-b", json!({"ports":ports})),
+                object("b-c", "a", json!({"ports":[{"name":"https","port":443}]})),
+            ],
+        )]));
+        assert_eq!(
+            row(&rows, "service", "c")["details"]["ports_truncated"],
+            true
+        );
+        assert!(!traefik_inventory_complete(&rows, true));
+        assert!(traefik_inventory_complete(
+            &[row(&rows, "service", "b-c").clone()],
+            true
+        ));
     }
 
     #[test]

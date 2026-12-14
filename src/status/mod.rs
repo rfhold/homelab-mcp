@@ -468,13 +468,15 @@ fn limit_topology_links(value: &mut Value, ids: &std::collections::HashSet<Strin
             }
         }
         Value::Object(fields) => {
-            if fields.contains_key("kind")
-                && fields
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| !ids.contains(id))
-            {
-                fields.remove("id");
+            for key in ["id", "service_id", "gateway_id"] {
+                if (key != "id" || fields.contains_key("kind"))
+                    && fields
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !ids.contains(id))
+                {
+                    fields.remove(key);
+                }
             }
             for field in fields.values_mut() {
                 limit_topology_links(field, ids);
@@ -769,6 +771,28 @@ fn alert_priority(item: &Value) -> (bool, u8) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn capped_topology_preserves_identity_without_dangling_links() {
+        use super::{json, limit_topology_links};
+
+        let mut route = json!({
+            "id":"route","kind":"http_route",
+            "parents":[{"gateway_id":"missing-gateway","gateway":{
+                "id":"missing-gateway","kind":"gateway","name":"edge"
+            }}],
+            "backends":[{"service_id":"kept-service"},{"service_id":"missing-service"}],
+        });
+        limit_topology_links(&mut route, &["route".into(), "kept-service".into()].into());
+        assert_eq!(
+            route,
+            json!({
+                "id":"route","kind":"http_route",
+                "parents":[{"gateway":{"kind":"gateway","name":"edge"}}],
+                "backends":[{"service_id":"kept-service"},{}],
+            })
+        );
+    }
+
     use super::*;
 
     #[tokio::test]
