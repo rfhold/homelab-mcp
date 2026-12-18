@@ -114,7 +114,7 @@ A namespace Role in `pipelines-as-code` grants only the resource reads required 
 
 Preview retains ownership of the shared `pipelines-as-code/homelab-mcp` Role and its original `homelab-mcp` RoleBinding, whose subject is `homelab-mcp-preview/homelab-mcp`. Production reads that current Role and does not adopt or modify it. Production creates its own `${namespaceName}-tekton` RoleBinding (`homelab-mcp-tekton` with the production configuration), whose only subject is `homelab-mcp/homelab-mcp`. Both bindings use the same unchanged policy. Production requires the preview-owned Role to exist before preview or apply and to remain present afterward. If preview deletes the shared Role, production loses Tekton access too. Keep preview as the sole owner of the shared Role. Preserve preview's original binding and subject.
 
-The CI deployment runs `pulumi up --skip-preview`. A separate authorized local preview must be reviewed before pushing an infrastructure revision because Kubernetes cannot reliably admit a new RoleBinding against a Role that exists only in server-side dry-run. Pulumi mock tests remain the executable declaration evidence for the binding's exact role and subject.
+The CI deployment runs `pulumi up --skip-preview`. Kubernetes cannot reliably admit a new RoleBinding against a Role that exists only in server-side dry-run. Pulumi mock tests verify the binding's exact role and subject.
 
 Run, task, pod, and PAC Repository access is fixed to `pipelines-as-code`. The Role remains namespace-scoped, and every tool action enforces the canonical ownership checks.
 
@@ -196,7 +196,7 @@ That run proves image delivery, runtime startup, PostgreSQL-backed readiness, pu
 
 `.tekton/homelab-mcp-release.yaml` accepts only push events for stable `vX.Y.Z` tags with no prerelease, build suffix, or leading-zero component. This is a source-declared release path, not evidence that production has been deployed.
 
-Before release tag publication, an authorized operator must review a bounded local `prod` preview with the exact immutable image and production credentials. The production Tekton binding references the current preview-owned Role, not a new Role that exists only in server-side dry-run. Verify that the shared Role exists with the approved policy. Review declarations and mock evidence for the exact binding and production subject. If the Role is absent, stop. Do not adopt preview's resources or overwrite its subject. Do not add an inline CI preview. A failed local preview requires a separately authorized, bounded resolution before release. The pipeline follows the current separately reviewed `pulumi up --skip-preview` contract.
+A local `prod` preview is optional. Before release tag publication, verify that the preview-owned Tekton Role exists with the approved policy. Review the declarations and mock tests for the exact production binding and subject. If the Role is absent, stop. Production does not adopt preview resources or change the preview binding. The release pipeline runs `pulumi up --skip-preview`.
 
 Release order and stop conditions:
 
@@ -208,7 +208,7 @@ Release order and stop conditions:
 
 Required delivery inputs in `pipelines-as-code` are the PAC-provided Git authentication Secret, registry pull/push authentication available to the normal pipeline ServiceAccount, `homelab-mcp-release-trusted-signers` containing public key `signing-key.asc`, `tekton-cluster-kubeconfig`, `pulumi-credentials`, `authentik-credentials`, and `grafana-credentials` with `GRAFANA_URL` and `GRAFANA_TOKEN`. The kubeconfig must retain the approved Pantheon/Romulus provider contexts and exact production provisioning authority. The release pipeline does not create or expand these credentials or RBAC.
 
-The `prod` stack must have its own initialized `homelab-mcp-forgejo-token` and `homelab-mcp-pac-incoming-secret` Stashes, or receive `FORGEJO_HOLDENITDOWN_TOKEN` and `PAC_INCOMING_SECRET` through the existing authorized environment credential channel on first creation. Preview Stashes are not production credentials. Credential preparation, signer provisioning, local preview, release execution, and runtime verification are separate operator gates.
+The `prod` stack must have its own initialized `homelab-mcp-forgejo-token` and `homelab-mcp-pac-incoming-secret` Stashes, or receive `FORGEJO_HOLDENITDOWN_TOKEN` and `PAC_INCOMING_SECRET` through the existing authorized environment credential channel on first creation. Preview Stashes are not production credentials. Credential preparation, signer provisioning, release execution, and runtime verification remain separate steps.
 
 Run local pipeline checks without registry or cluster access:
 
