@@ -1,91 +1,134 @@
 use super::*;
+use mcp::progressive::{
+    action_resource_definition, action_resource_template_definition, json_schema_for,
+};
 use mcp::server::{BoxFuture, ServerCapabilities, ServerHandler, ServerInfo};
 use mcp::{McpResourceList, McpResourceResult, McpResourceTemplateList, McpToolCall, McpToolList};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub(super) mod links;
+#[cfg(test)]
+mod tests;
+mod uri;
+
 pub(super) struct ResourceHandler(pub Arc<HomelabMcp>);
 
-const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
+struct Resource {
+    route: Route,
+    uri: &'static str,
+    name: &'static str,
+    description: &'static str,
+    schema: fn() -> Value,
+}
 
-const COLLECTIONS: &[(&str, &str, &str)] = &[
-    (
-        "homelab://kubernetes/clusters",
-        "Kubernetes clusters",
-        "Configured cluster catalog; no live object state.",
-    ),
-    (
-        "homelab://ceph/clusters",
-        "Ceph clusters",
-        "Configured Ceph Dashboard cluster catalog.",
-    ),
-    (
-        "homelab://grafana/dashboards",
-        "Grafana dashboards",
-        "Bounded normalized dashboard inventory.",
-    ),
-    (
-        "homelab://grafana/alert-rules",
-        "Grafana alert rules",
-        "Bounded normalized alert-rule definitions; not current alerts.",
-    ),
-    (
-        "homelab://grafana/recording-rules",
-        "Grafana recording rules",
-        "Bounded normalized recording-rule definitions.",
-    ),
-    (
-        "homelab://tekton/repositories",
-        "Tekton repositories",
-        "Configured PAC repository definitions.",
-    ),
-    (
-        "homelab://tekton/workflows",
-        "Tekton workflows",
-        "Bounded PAC workflow definitions; not runs.",
-    ),
-    (
-        "homelab://machines",
-        "Machines",
-        "Bounded machine inventory and public host-trust status.",
-    ),
-    (
-        "homelab://deploys",
-        "Deploys",
-        "Approved deploy definitions; no execution.",
-    ),
-];
+macro_rules! registry {
+    ($( $route:ident, $uri:literal, $name:literal, $description:literal, $input:ty $(=> $method:ident)?; )*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Route { $($route,)* }
 
-const TEMPLATES: &[(&str, &str, &str)] = &[
-    (
-        "homelab://kubernetes/capabilities/{cluster}{?input,filter}",
-        "Kubernetes capabilities",
-        "Approved kinds for an exact configured cluster. input is percent-encoded JSON; optional kinds array.",
-    ),
-    (
-        "homelab://grafana/dashboards/{uid}{?input,filter}",
-        "Grafana dashboard",
-        "Bounded dashboard definition for an exact UID; no raw manifests or queries.",
-    ),
-];
+        const RESOURCES: &[Resource] = &[$(Resource {
+            route: Route::$route,
+            uri: concat!("homelab://", $uri),
+            name: $name,
+            description: $description,
+            schema: json_schema_for::<$input>,
+        },)*];
+
+        impl Resource {
+            async fn read(&self, handler: &HomelabMcp, input: Value, context: ServerContext) -> ServerResult<Value> {
+                let result = match self.route {
+                    $($(Route::$route => Box::pin(handler.$method(decode::<$input>(input.clone())?, context)).await?,)?)*
+                    _ => return self.detail(handler, input, context).await,
+                };
+                let mut value = unpack(result)?;
+                links::snapshot(self.route, &input, &mut value)?;
+                Ok(value)
+            }
+        }
+    }
+}
+
+#[derive(JsonSchema, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+registry! {
+    Clusters, "kubernetes/clusters", "Kubernetes clusters", "Configured clusters.", ClusterListInput => kubernetes_clusters;
+    Capabilities, "kubernetes/capabilities/{cluster}", "Kubernetes capabilities", "Supported kinds for a configured cluster.", CapabilityListInput => kubernetes_capabilities;
+    Namespaces, "kubernetes/clusters/{cluster}/namespaces", "Kubernetes namespaces", "Namespaces in a configured cluster.", ResourceListInput => kubernetes_resources;
+    ClusterObjects, "kubernetes/clusters/{cluster}/resources/{kind}", "Kubernetes cluster resources", "List an approved cluster-scoped kind.", ResourceListInput => kubernetes_resources;
+    ClusterObject, "kubernetes/clusters/{cluster}/resources/{kind}/{name}", "Kubernetes cluster resource", "Read one cluster-scoped object.", ResourceGetInput => kubernetes_resource;
+    Objects, "kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}", "Kubernetes namespaced resources", "List an approved namespaced kind.", ResourceListInput => kubernetes_resources;
+    Object, "kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}/{name}", "Kubernetes namespaced resource", "Read one namespaced object.", ResourceGetInput => kubernetes_resource;
+    Ceph, "ceph/clusters", "Ceph clusters", "Configured Ceph Dashboard clusters.", CephClusterListInput => ceph_clusters;
+    Status, "ceph/clusters/{cluster}/status", "Ceph status", "Cluster health status and checks.", CephStatusGetInput => ceph_status;
+    Health, "ceph/clusters/{cluster}/health", "Ceph health checks", "Bounded checks from cluster status.", CephStatusGetInput => ceph_status;
+    Osds, "ceph/clusters/{cluster}/osds", "Ceph OSDs", "OSD inventory.", CephOsdListInput => ceph_osds;
+    Osd, "ceph/clusters/{cluster}/osds/{osd_id}", "Ceph OSD", "OSD by unsigned decimal ID.", CephOsdGetInput => ceph_osd;
+    Devices, "ceph/clusters/{cluster}/osds/{osd_id}/devices", "Ceph devices", "Devices for one OSD.", CephDeviceListInput => ceph_devices;
+    Device, "ceph/clusters/{cluster}/osds/{osd_id}/devices/{device_id}", "Ceph device", "Exact device on one OSD.", CephDeviceGetInput => ceph_device;
+    Flags, "ceph/clusters/{cluster}/flags", "Ceph flags", "Curated flags.", CephFlagsGetInput => ceph_flags;
+    CephTasks, "ceph/clusters/{cluster}/tasks", "Ceph tasks", "Executing and finished tasks; limit applies per state.", CephTaskListInput => ceph_tasks;
+    Dashboards, "grafana/dashboards", "Grafana dashboards", "Normalized dashboard inventory.", ListDashboardsInput => list_dashboards;
+    Dashboard, "grafana/dashboards/{uid}", "Grafana dashboard", "Dashboard definition by UID.", GetDashboardInput => get_dashboard;
+    Rules, "grafana/alert-rules", "Grafana alert rules", "Alert-rule definitions.", AlertRulesInput => alert_rules;
+    Rule, "grafana/alert-rules/{uid}", "Grafana alert rule", "Alert-rule definition by UID.", Empty;
+    Recordings, "grafana/recording-rules", "Grafana recording rules", "Recording-rule definitions.", RecordingRulesInput => recording_rules;
+    Alerts, "grafana/alerts", "Grafana alerts", "Current alert instances.", AlertInstancesInput => alert_instances;
+    Alert, "grafana/alerts/{fingerprint}", "Grafana alert", "Current alert by fingerprint.", Empty;
+    Silences, "grafana/silences", "Grafana silences", "Alertmanager silences.", ListSilencesInput => list_silences;
+    Silence, "grafana/silences/{id}", "Grafana silence", "Silence by ID.", Empty;
+    Repositories, "tekton/repositories", "Tekton repositories", "Configured PAC repositories.", RepositoryListInput => tekton_repositories;
+    Repository, "tekton/repositories/{repo}", "Tekton repository", "Encoded owner%2Frepository.", Empty;
+    Workflows, "tekton/workflows", "Tekton workflows", "PAC workflow definitions.", WorkflowListInput => tekton_workflows;
+    RepositoryWorkflows, "tekton/repositories/{repo}/workflows", "Tekton repository workflows", "Definitions for encoded owner%2Frepository.", WorkflowListInput => tekton_workflows;
+    Workflow, "tekton/repositories/{repo}/workflows/{workflow}", "Tekton workflow", "Encoded owner%2Frepository and revision-specific workflow%2Fdigest ID.", Empty;
+    Runs, "tekton/repositories/{repo}/runs", "Tekton runs", "PipelineRuns for encoded owner%2Frepository.", RunListInput => tekton_runs;
+    Run, "tekton/runs/{run_id}", "Tekton run", "Owned PipelineRun by encoded namespace%2Fname.", RunGetInput => tekton_run;
+    RunStatus, "tekton/runs/{run_id}/status", "Tekton run status", "Status and failed tasks by encoded namespace%2Fname.", RunStatusInput => tekton_run_status;
+    Tasks, "tekton/runs/{run_id}/tasks", "Tekton tasks", "Owned tasks by encoded PipelineRun namespace%2Fname.", TaskListInput => tekton_tasks;
+    Machines, "machines", "Machines", "Machine inventory and public host-trust status.", MachineListInput => machine_list;
+    Machine, "machines/{id}", "Machine", "Machine by UUID.", Empty;
+    Deploys, "deploys", "Deploys", "Approved deploy definitions.", DeployListInput => deploy_list;
+    Deploy, "deploys/{name}", "Deploy", "Approved deploy by catalog ID.", Empty;
+    Events, "events", "Events", "Poll retained events.", crate::events::PollInput;
+    EventStatus, "events/status", "Event status", "Event history and retention status.", Empty;
+    Event, "events/{id}", "Event", "Retained event by positive decimal ID.", Empty;
+    Webhook, "grafana/webhook/status", "Grafana webhook status", "Alert receiver status.", Empty;
+}
 
 impl ServerHandler for ResourceHandler {
     fn skill_catalog(&self) -> Option<Arc<SkillCatalog>> {
         Some(Arc::clone(&self.0.catalog))
     }
     fn server_info(&self) -> ServerInfo {
-        ServerInfo::new("homelab-mcp", "0.2.5")
+        ServerInfo::new("homelab-mcp", env!("CARGO_PKG_VERSION"))
             .with_description("Authenticated homelab resources and operations.")
     }
     fn capabilities(&self) -> ServerCapabilities {
-        ServerCapabilities::new().tools().resources().skills()
+        ServerCapabilities::new()
+            .tools()
+            .resources()
+            .skills()
+            .events()
     }
     fn instructions(&self) -> Option<String> {
-        Some("Discover configuration catalogs with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter query parameters. Live state, logs, runs and observability remain query actions. Mutations use create, execute or destroy; no text-editable source is exposed.".into())
+        Some("Discover catalogs and snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter. Follow resource_uri links. Discover and stream changes with events/list and events/stream, or poll homelab://events. Use query for signals, renders, logs, run waits, Ceph metrics and safety checks. Mutations use create, execute or destroy.".into())
+    }
+    fn list_events(
+        &self,
+        cursor: Option<String>,
+        _: ServerContext,
+    ) -> BoxFuture<ServerResult<mcp::McpEventList>> {
+        Box::pin(async move { crate::events::list(cursor) })
+    }
+    fn stream_events(
+        &self,
+        request: mcp::McpEventStreamRequest,
+        context: ServerContext,
+    ) -> BoxFuture<ServerResult<()>> {
+        self.0.services.events.clone().stream(request, context)
     }
     fn list_tools(
         &self,
@@ -112,11 +155,10 @@ impl ServerHandler for ResourceHandler {
         Box::pin(async move {
             reject_cursor(cursor)?;
             Ok(McpResourceList {
-                resources: COLLECTIONS
+                resources: RESOURCES
                     .iter()
-                    .map(|(uri, name, description)| {
-                        mcp::progressive::action_resource_definition(uri, name, description)
-                    })
+                    .filter(|r| !r.uri.contains('{'))
+                    .map(|r| action_resource_definition(r.uri, r.name, r.description))
                     .collect(),
                 next_cursor: None,
             })
@@ -129,27 +171,11 @@ impl ServerHandler for ResourceHandler {
     ) -> BoxFuture<ServerResult<McpResourceTemplateList>> {
         Box::pin(async move {
             reject_cursor(cursor)?;
-            let mut resource_templates = COLLECTIONS
-                .iter()
-                .map(|(uri, name, description)| {
-                    let description = format!(
-                        "{description} input is percent-encoded JSON; filter is an optional jq projection. Input schema: {}",
-                        input_schema(uri)
-                    );
-                    mcp::progressive::action_resource_template_definition(
-                        &format!("{uri}{{?input,filter}}"), name, &description
-                    )
-                })
-                .collect::<Vec<_>>();
-            resource_templates.extend(TEMPLATES.iter().map(|(uri, name, description)| {
-                let description = format!(
-                    "{description} Identity is bound by the path and must not be repeated in input. Input schema: {}",
-                    input_schema(uri)
-                );
-                mcp::progressive::action_resource_template_definition(uri, name, &description)
-            }));
             Ok(McpResourceTemplateList {
-                resource_templates,
+                resource_templates: RESOURCES.iter().map(|r| {
+                    let description = format!("{} Percent-encode path segments, JSON input and optional jq filter. Omit path identities from input. Input schema: {}", r.description, r.input_schema());
+                    action_resource_template_definition(&format!("{}{{?input,filter}}", r.uri), r.name, &description)
+                }).collect(),
                 next_cursor: None,
             })
         })
@@ -164,97 +190,11 @@ impl ServerHandler for ResourceHandler {
             if let Some(result) = handler.catalog.read(&uri) {
                 return Ok(result);
             }
-            let (route, mut input, filter) = parse_uri(&uri)?;
-            macro_rules! read {
-                ($method:ident) => {
-                    handler.$method(decode(input)?, context).await?
-                };
-            }
-            let result = match route.as_str() {
-                "kubernetes/clusters" => read!(kubernetes_clusters),
-                "ceph/clusters" => read!(ceph_clusters),
-                "grafana/dashboards" => read!(list_dashboards),
-                "grafana/alert-rules" => read!(alert_rules),
-                "grafana/recording-rules" => read!(recording_rules),
-                "tekton/repositories" => read!(tekton_repositories),
-                "tekton/workflows" => read!(tekton_workflows),
-                "machines" => read!(machine_list),
-                "deploys" => read!(deploy_list),
-                _ if route.starts_with("kubernetes/capabilities/") => {
-                    bind(
-                        &mut input,
-                        "cluster",
-                        &route["kubernetes/capabilities/".len()..],
-                    )?;
-                    read!(kubernetes_capabilities)
-                }
-                _ if route.starts_with("grafana/dashboards/") => {
-                    bind(&mut input, "uid", &route["grafana/dashboards/".len()..])?;
-                    read!(get_dashboard)
-                }
-                _ => return Err(ServerError::resource_not_found(uri)),
-            };
-            if result.raw["isError"] == true {
-                return Err(ServerError::invalid_params(
-                    result.raw["structuredContent"].to_string(),
-                ));
-            }
-            let mut value = result
-                .raw
-                .get("structuredContent")
-                .cloned()
-                .ok_or_else(|| ServerError::internal("resource output unavailable"))?;
-            enrich_collection(&route, &mut value);
+            let (resource, input, filter) = uri::parse(&uri)?;
+            let value = resource.read(&handler, input, context).await?;
             let projected = mcp::progressive::tool_result(value, filter.as_deref())?;
             mcp::progressive::action_resource_result(uri, projected)
         })
-    }
-}
-
-fn enrich_collection(route: &str, value: &mut Value) {
-    let (items, identity, field, prefix) = match route {
-        "grafana/dashboards" => (
-            value.get_mut("result"),
-            "uid",
-            "resource_uri",
-            "homelab://grafana/dashboards/",
-        ),
-        "kubernetes/clusters" => (
-            value.pointer_mut("/result/clusters"),
-            "name",
-            "capabilities_uri",
-            "homelab://kubernetes/capabilities/",
-        ),
-        _ => return,
-    };
-    let Some(items) = items.and_then(Value::as_array_mut) else {
-        return;
-    };
-    for item in items {
-        let Some(identity) = item.get(identity).and_then(Value::as_str) else {
-            continue;
-        };
-        let valid = if route == "grafana/dashboards" {
-            GetDashboardInput {
-                uid: identity.to_owned(),
-            }
-            .validate()
-            .is_ok()
-        } else {
-            CapabilityListInput {
-                cluster: identity.to_owned(),
-                kinds: None,
-            }
-            .validate()
-            .is_ok()
-        };
-        if valid {
-            let uri = format!(
-                "{prefix}{}",
-                percent_encoding::utf8_percent_encode(identity, PATH_SEGMENT)
-            );
-            item[field] = json!(uri);
-        }
     }
 }
 
@@ -269,173 +209,90 @@ fn decode<T: DeserializeOwned>(input: Value) -> ServerResult<T> {
     serde_json::from_value(input).map_err(|_| ServerError::invalid_params("invalid resource input"))
 }
 
-fn input_schema(uri: &str) -> Value {
-    let mut schema = match uri {
-        "homelab://kubernetes/clusters" => mcp::progressive::json_schema_for::<ClusterListInput>(),
-        "homelab://ceph/clusters" => mcp::progressive::json_schema_for::<CephClusterListInput>(),
-        "homelab://grafana/dashboards" => {
-            mcp::progressive::json_schema_for::<ListDashboardsInput>()
-        }
-        "homelab://grafana/alert-rules" => mcp::progressive::json_schema_for::<AlertRulesInput>(),
-        "homelab://grafana/recording-rules" => {
-            mcp::progressive::json_schema_for::<RecordingRulesInput>()
-        }
-        "homelab://tekton/repositories" => {
-            mcp::progressive::json_schema_for::<RepositoryListInput>()
-        }
-        "homelab://tekton/workflows" => mcp::progressive::json_schema_for::<WorkflowListInput>(),
-        "homelab://machines" => mcp::progressive::json_schema_for::<MachineListInput>(),
-        "homelab://deploys" => mcp::progressive::json_schema_for::<DeployListInput>(),
-        _ if uri.starts_with("homelab://kubernetes/capabilities/") => {
-            mcp::progressive::json_schema_for::<CapabilityListInput>()
-        }
-        _ => mcp::progressive::json_schema_for::<GetDashboardInput>(),
-    };
-    let identity = if uri.starts_with("homelab://kubernetes/capabilities/") {
-        Some("cluster")
-    } else if uri.starts_with("homelab://grafana/dashboards/") {
-        Some("uid")
-    } else {
-        None
-    };
-    if let Some(identity) = identity {
-        if let Some(properties) = schema["properties"].as_object_mut() {
-            properties.remove(identity);
-        }
-        if let Some(required) = schema["required"].as_array_mut() {
-            required.retain(|field| field != identity);
-        }
-    }
-    schema
-}
-
-fn bind(input: &mut Value, key: &str, encoded: &str) -> ServerResult<()> {
-    let decoded = percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .map_err(|_| ServerError::invalid_params("invalid resource identity"))?;
-    if decoded.is_empty() || decoded.contains('/') || input.get(key).is_some() {
+fn unpack(mut result: McpToolResult) -> ServerResult<Value> {
+    if result.raw["isError"] == true {
         return Err(ServerError::invalid_params(
-            "invalid or conflicting resource identity",
+            result.raw["structuredContent"].to_string(),
         ));
     }
-    input[key] = json!(decoded);
-    Ok(())
+    result
+        .raw
+        .get_mut("structuredContent")
+        .map(Value::take)
+        .ok_or_else(|| ServerError::internal("resource output unavailable"))
 }
 
-fn parse_uri(uri: &str) -> ServerResult<(String, Value, Option<String>)> {
-    if uri.len() > 8192 {
-        return Err(ServerError::invalid_params(
-            "resource URI exceeds 8192 bytes",
-        ));
-    }
-    if !uri.starts_with("homelab://") || uri.contains('#') {
-        return Err(ServerError::resource_not_found(uri));
-    }
-    let (route, query) = uri["homelab://".len()..]
-        .split_once('?')
-        .unwrap_or((&uri["homelab://".len()..], ""));
-    let mut input = None;
-    let mut filter = None;
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
-        match key.as_ref() {
-            "input" if input.is_none() => {
-                let value: Value = serde_json::from_str(&value)
-                    .map_err(|_| ServerError::invalid_params("invalid resource input JSON"))?;
-                if !value.is_object() {
-                    return Err(ServerError::invalid_params(
-                        "resource input must be an object",
-                    ));
+impl Resource {
+    async fn detail(
+        &self,
+        handler: &HomelabMcp,
+        input: Value,
+        context: ServerContext,
+    ) -> ServerResult<Value> {
+        use Route::*;
+        let services = &handler.services;
+        let _heartbeat = handler.progress_heartbeat(&context);
+        let field = |key: &str| input[key].as_str().expect("bound identity");
+        let missing = || ServerError::resource_not_found(self.uri);
+        let mut value = match self.route {
+            Events | Event | EventStatus | Webhook => {
+                return services.events.read(self.uri, input).await;
+            }
+            Machine => {
+                let id = parse_machine_id(field("id"))
+                    .ok_or_else(|| ServerError::invalid_params("invalid machine UUID"))?;
+                tokio::select! {
+                    result = services.inventory.get(id) => match result {
+                        Ok(machine) => machine_json(&machine),
+                        Err(RepositoryError::NotFound) => return Err(missing()),
+                        Err(e) => return unpack(inventory_tool_error(e)),
+                    },
+                    () = context.cancelled() => return Err(ServerError::internal("request cancelled")),
                 }
-                input = Some(value);
             }
-            "filter" if filter.is_none() => filter = Some(value.into_owned()),
-            _ => {
-                return Err(ServerError::invalid_params(
-                    "unknown or duplicate resource parameter",
-                ));
+            Rule | Alert | Silence => {
+                let grafana = &services.grafana;
+                let read = async {
+                    match self.route {
+                        Rule => grafana.alert_rule(field("uid")).await,
+                        Alert => grafana.alert_instance(field("fingerprint")).await,
+                        _ => grafana.silence(field("id")).await,
+                    }
+                };
+                tokio::select! {
+                    result = read => match result {
+                        Ok(value) => value,
+                        Err(GrafanaError::NotFound) => return Err(missing()),
+                        Err(e) => return unpack(tool_error("alerting", e)),
+                    },
+                    () = context.cancelled() => return Err(ServerError::internal("request cancelled")),
+                }
             }
-        }
-    }
-    Ok((route.to_owned(), input.unwrap_or_else(|| json!({})), filter))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collection_links_preserve_fields_and_skip_unsupported_identities() {
-        let original = json!({"mode":"list", "result":[{"uid":"dash-1", "title":"Overview", "tags":["prod"]}, {"uid":"x/y"}, {"uid":"x".repeat(41)}, {"uid":42}]});
-        let mut value = original.clone();
-        enrich_collection("grafana/dashboards", &mut value);
-        assert_eq!(
-            value["result"][0]["resource_uri"],
-            "homelab://grafana/dashboards/dash-1"
-        );
-        value["result"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("resource_uri");
-        assert_eq!(value, original);
-        let mut value = json!({"result":[{"uid":"dash-1"}]});
-        let original = value.clone();
-        enrich_collection("grafana/alert-rules", &mut value);
-        assert_eq!(value, original);
-        let mut value = json!({"result":{"clusters":[{"name":"test", "context":"test-context"}], "metadata":{"returned":1}}});
-        let original = value.clone();
-        enrich_collection("kubernetes/clusters", &mut value);
-        assert_eq!(
-            value["result"]["clusters"][0]["capabilities_uri"],
-            "homelab://kubernetes/capabilities/test"
-        );
-        value["result"]["clusters"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("capabilities_uri");
-        assert_eq!(value, original);
-    }
-
-    #[test]
-    fn uri_parameters_are_bounded_and_unambiguous() {
-        for uri in [
-            "https://grafana/dashboards",
-            "homelab://machines#x",
-            "homelab://machines?unknown=x",
-            "homelab://machines?input=[]",
-            "homelab://machines?input=",
-            "homelab://machines?input={}&input={}",
-            "homelab://machines?filter=x&filter=y",
-        ] {
-            assert!(parse_uri(uri).is_err(), "{uri}");
-        }
-        assert!(parse_uri(&format!("homelab://machines?filter={}", "x".repeat(8192))).is_err());
-        let (_, input, filter) = parse_uri(
-            "homelab://machines?input=%7B%22limit%22%3A1%7D&filter=.machines%5B%5D.display_name",
-        )
-        .unwrap();
-        assert_eq!(input, json!({"limit":1}));
-        assert_eq!(filter.as_deref(), Some(".machines[].display_name"));
-    }
-
-    #[test]
-    fn path_identity_cannot_override_input_or_escape_its_scope() {
-        for identity in ["", "a/b", "a%2Fb", "%FF"] {
-            assert!(bind(&mut json!({}), "uid", identity).is_err());
-        }
-        assert!(bind(&mut json!({"uid":"x"}), "uid", "x").is_err());
-        let mut input = json!({});
-        bind(&mut input, "uid", "%64ash-1").unwrap();
-        assert_eq!(input, json!({"uid":"dash-1"}));
-        for (uri, identity) in [(TEMPLATES[0].0, "cluster"), (TEMPLATES[1].0, "uid")] {
-            let schema = input_schema(uri);
-            assert!(schema["properties"].get(identity).is_none());
-            assert!(
-                !schema["required"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|field| field == identity)
-            );
-        }
+            Deploy => {
+                let deploy = services
+                    .deploys
+                    .list()
+                    .into_iter()
+                    .find(|d| d.id == field("name"))
+                    .ok_or_else(missing)?;
+                json!(deploy)
+            }
+            Repository | Workflow => {
+                let read = services
+                    .tekton
+                    .catalog_item(field("repository"), input["workflow"].as_str());
+                tokio::select! {
+                    result = read => match result {
+                        Ok(value) => value,
+                        Err(TektonError::NotFound) => return Err(missing()),
+                        Err(e) => return unpack(tekton_tool_error("catalog entry", e)),
+                    },
+                    () = context.cancelled() => return Err(ServerError::internal("request cancelled")),
+                }
+            }
+            _ => unreachable!("registry dispatch"),
+        };
+        links::snapshot(self.route, &input, &mut value)?;
+        Ok(value)
     }
 }

@@ -203,6 +203,31 @@ impl TektonClient {
         }))
     }
 
+    pub(crate) async fn catalog_item(
+        &self,
+        repository: &str,
+        workflow_id: Option<&str>,
+    ) -> Result<Value, Error> {
+        tokio::time::timeout(self.timeout, async {
+            let repository = self.repository(repository).await?;
+            let Some(id) = workflow_id else {
+                return Ok(json!({"mode":"get", "result_type":"repository", "result":repository_json(repository)}));
+            };
+            let mut matches = self
+                .repository_workflows(&repository)
+                .await?
+                .into_iter()
+                .filter(|workflow| workflow.id == id);
+            let workflow = matches.next().ok_or(Error::NotFound)?;
+            if matches.next().is_some() {
+                return Err(Error::InvalidResponse);
+            }
+            Ok(json!({"mode":"get", "result_type":"workflow", "result":workflow_json(workflow)}))
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
     pub async fn workflows(&self, query: &WorkflowListQuery) -> Result<Value, Error> {
         tokio::time::timeout(self.timeout, self.workflows_inner(query))
             .await
@@ -2049,6 +2074,36 @@ spec: {}
             wait.abort();
         }
         replacement.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn exact_catalog_reads_resolve_canonical_non_triggerable_workflows_without_dispatch() {
+        let (origin, state, server) = mock_server().await;
+        let client = TektonClient::for_test(origin, Duration::from_secs(1));
+        state.workflow_triggerable.store(false, Ordering::SeqCst);
+        let repo = "rfhold/repo";
+        let item = client.catalog_item(repo, None).await.unwrap();
+        assert_eq!(item["result"]["repository"], repo);
+        let list = client
+            .workflows(&WorkflowListQuery {
+                repository: Some(repo.into()),
+                limit: 1,
+            })
+            .await
+            .unwrap();
+        let id = list["result"][0]["id"].as_str().unwrap();
+        let workflow = client.catalog_item(repo, Some(id)).await.unwrap();
+        assert_eq!(workflow["result"], list["result"][0]);
+        assert_eq!(
+            client.catalog_item(repo, Some("missing")).await,
+            Err(Error::NotFound)
+        );
+        assert_eq!(
+            client.catalog_item("other/repo", None).await,
+            Err(Error::NotFound)
+        );
+        assert!(state.pac_bodies.lock().unwrap().is_empty());
         server.abort();
     }
 

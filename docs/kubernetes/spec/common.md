@@ -6,7 +6,7 @@ This document defines locally implemented behavior. Runtime code, deployment dec
 
 ## Tool Surfaces
 
-Cluster and capability discovery are resources; live state and logs use `query`, restart/scale/suspend use `execute`, CronJob triggering uses `create`, and Pod deletion uses `destroy`. The [uniform MCP interface](../../architecture/mcp-interface.md) owns exact public domain-prefixed names, schemas, resources, annotations, and routing. Focused specifications retain unqualified backend operation labels. No help actions or compatibility aliases exist.
+Cluster discovery, capabilities, and live state use resources. Pod logs use `query`. Restart, scale, and suspend use `execute`. CronJob triggers use `create`. Pod deletion uses `destroy`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
 Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
 

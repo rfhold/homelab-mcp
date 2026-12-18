@@ -6,7 +6,7 @@ This document defines the locally implemented behavior. Rust and Pulumi tests pr
 
 ## Tool Surfaces
 
-Repository and workflow definitions are resources; run/task/log/status/wait reads use `query`, and dispatch/rerun/cancel use `execute`. The [uniform MCP interface](../../architecture/mcp-interface.md) owns exact public domain-prefixed names, schemas, resources, annotations, and routing. Focused specifications retain unqualified backend operation labels. No help actions or compatibility aliases exist.
+Repository and workflow definitions, runs, status, and tasks use resources. Logs and waits use `query`. Dispatch, rerun, and cancel use `execute`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
 Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
 

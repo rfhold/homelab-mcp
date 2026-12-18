@@ -32,12 +32,12 @@ The router merges generic OAuth and OIDC endpoints with authenticated stateless 
 
 The current worktree service:
 
-- uses Waltr's generic private `mcp` crate at stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`;
+- pins Waltr's generic private `mcp` crate to stable tag `v0.3.12` at `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`;
 - serves MCP through Streamable HTTP revision `2026-07-28` at `/mcp`;
 - uses pinned public MCP schema and dispatch primitives for the [uniform interface](mcp-interface.md), without unpublished macro APIs;
 - starts the request-scoped `ProgressHeartbeat` guard in each integration handler;
-- exposes 46 typed tool actions and eleven resource routes across Grafana, Tekton, Kubernetes, Ceph, machines, and deploys;
-- exposes resource catalogs and uniform query/create/execute/destroy actions;
+- exposes 31 typed tool actions and 42 resource templates across Grafana, Tekton, Kubernetes, Ceph, machines, deploys, and events;
+- accepts signed [Grafana alert events](alert-events.md) for durable replay through MCP streams and resources when an operator enables the receiver;
 - registers five authored [MCP Skills](mcp-skills.md) for task guidance, with catalog-backed resource reads instead of generated help actions;
 - queries Grafana's HTTP API through fixed Loki, Mimir, Tempo, and Pyroscope datasource UIDs;
 - reads Grafana dashboard inventory, renders dashboard and panel PNGs, and partitions alert and recording rules from one fixed provisioning route;

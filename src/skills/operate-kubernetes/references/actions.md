@@ -1,6 +1,6 @@
 # Kubernetes Actions
 
-Discover configured clusters at `homelab://kubernetes/clusters` and approved kinds at `homelab://kubernetes/capabilities/{cluster}` (optional kinds subset). Read-only `query` actions `kubernetes.resource_list` and `kubernetes.resource_get` retain the existing exact scope, labels, name and limit fields. Follow the schema's cluster-scoped versus namespaced branches; never invent support for a kind.
+Discover clusters at `homelab://kubernetes/clusters` and approved kinds at `homelab://kubernetes/capabilities/{cluster}` (optional `kinds` subset). Under `homelab://kubernetes/clusters/{cluster}`, read `/namespaces` for namespace discovery. Use `/resources/{kind}` for cluster scope or `/namespaces/{namespace}/resources/{kind}` for namespace scope. Lists accept exact `labels` and `limit` (1-100). Check `page.truncated`. Follow `resource_uri` or append `/{name}` for an exact object. Use only supported kinds.
 
 `kubernetes.pod_logs` requires `cluster`, `namespace`, `pod`, current discovered `pod_uid`, `container`, and `instance` (current or previous). Optional `tail_lines` (1-1000) and `max_bytes` (1-262144) keep reads bounded. Refresh resource identity before reading logs if the Pod has been replaced.
 
@@ -14,6 +14,6 @@ Consequential `execute` (restart, scale, suspend), `create` (trigger), and `dest
 | `kubernetes.cronjob_trigger` | Server generates the Job name from the exact CronJob. |
 | `kubernetes.pod_delete` | Ordinary exact Pod deletion; no force-delete or bulk selector. |
 
-Dry runs are explicit requests, not implicit permission to mutate. Verify with `kubernetes.resource_get` and bounded related resource/event reads. Accepted writes may not have converged. Unknown outcomes are inspected, never automatically retried. Tools take `action`, typed `input`, optional jq-compatible `filter`, and no help actions.
+Dry runs require explicit requests and grant no permission to mutate. Verify the exact object and related events after acceptance. Inspect unknown outcomes. Never retry mutations automatically. Tools take `action`, typed `input`, optional jq-compatible `filter`, and no help actions.
 
 Resource template descriptions supply input schemas. Resource parameters `input` (JSON object) and `filter` (jq expression) are percent-encoded query values; path identities must not also appear in input. Discover templates before constructing a URI.

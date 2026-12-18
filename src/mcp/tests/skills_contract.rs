@@ -117,28 +117,13 @@ async fn domain_action_enums_are_exact_and_all_generated_help_calls_are_rejected
                 "grafana.promql.query",
                 "grafana.traceql.search",
                 "grafana.profile.merge",
-                "grafana.alert-instance.list",
-                "grafana.silence.list",
                 "grafana.render.dashboard",
                 "grafana.render.panel",
-                "tekton.run.list",
-                "tekton.run.get",
-                "tekton.run.status",
                 "tekton.run.wait",
-                "tekton.task.list",
                 "tekton.task.logs",
-                "kubernetes.resource_list",
-                "kubernetes.resource_get",
                 "kubernetes.pod_logs",
-                "ceph.status.get",
                 "ceph.metrics.summary",
-                "ceph.osd.list",
-                "ceph.osd.get",
                 "ceph.osd.safe-to-destroy",
-                "ceph.device.list",
-                "ceph.device.get",
-                "ceph.flags.get",
-                "ceph.task.list",
             ],
         ),
         (
@@ -212,7 +197,7 @@ async fn domain_action_enums_are_exact_and_all_generated_help_calls_are_rejected
             assert_eq!(response["error"]["code"], -32602, "{response}");
         }
     }
-    assert_eq!(count, 46);
+    assert_eq!(count, 31);
     for name in [
         "edit",
         "grafana_query",
@@ -239,6 +224,21 @@ async fn domain_action_enums_are_exact_and_all_generated_help_calls_are_rejected
         assert_eq!(response["error"]["code"], -32020, "{response}");
     }
     for action in [
+        "grafana.alert-instance.list",
+        "grafana.silence.list",
+        "tekton.run.list",
+        "tekton.run.get",
+        "tekton.run.status",
+        "tekton.task.list",
+        "kubernetes.resource_list",
+        "kubernetes.resource_get",
+        "ceph.status.get",
+        "ceph.osd.list",
+        "ceph.osd.get",
+        "ceph.device.list",
+        "ceph.device.get",
+        "ceph.flags.get",
+        "ceph.task.list",
         "kubernetes.cluster_list",
         "kubernetes.capability_list",
         "ceph.cluster.list",
@@ -271,17 +271,55 @@ async fn resource_discovery_and_error_routes_are_exact() {
     let (handler, _, upstream) = test_handler().await;
     let (origin, server) = serve(streamable_http_router(handler)).await;
     let endpoint = format!("{origin}/mcp");
-    let expected = [
+    let routes = [
         "homelab://kubernetes/clusters",
+        "homelab://kubernetes/capabilities/{cluster}",
+        "homelab://kubernetes/clusters/{cluster}/namespaces",
+        "homelab://kubernetes/clusters/{cluster}/resources/{kind}",
+        "homelab://kubernetes/clusters/{cluster}/resources/{kind}/{name}",
+        "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}",
+        "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}/{name}",
         "homelab://ceph/clusters",
+        "homelab://ceph/clusters/{cluster}/status",
+        "homelab://ceph/clusters/{cluster}/health",
+        "homelab://ceph/clusters/{cluster}/osds",
+        "homelab://ceph/clusters/{cluster}/osds/{osd_id}",
+        "homelab://ceph/clusters/{cluster}/osds/{osd_id}/devices",
+        "homelab://ceph/clusters/{cluster}/osds/{osd_id}/devices/{device_id}",
+        "homelab://ceph/clusters/{cluster}/flags",
+        "homelab://ceph/clusters/{cluster}/tasks",
         "homelab://grafana/dashboards",
+        "homelab://grafana/dashboards/{uid}",
         "homelab://grafana/alert-rules",
+        "homelab://grafana/alert-rules/{uid}",
         "homelab://grafana/recording-rules",
+        "homelab://grafana/alerts",
+        "homelab://grafana/alerts/{fingerprint}",
+        "homelab://grafana/silences",
+        "homelab://grafana/silences/{id}",
         "homelab://tekton/repositories",
+        "homelab://tekton/repositories/{repo}",
         "homelab://tekton/workflows",
+        "homelab://tekton/repositories/{repo}/workflows",
+        "homelab://tekton/repositories/{repo}/workflows/{workflow}",
+        "homelab://tekton/repositories/{repo}/runs",
+        "homelab://tekton/runs/{run_id}",
+        "homelab://tekton/runs/{run_id}/status",
+        "homelab://tekton/runs/{run_id}/tasks",
         "homelab://machines",
+        "homelab://machines/{id}",
         "homelab://deploys",
+        "homelab://deploys/{name}",
+        "homelab://events",
+        "homelab://events/status",
+        "homelab://events/{id}",
+        "homelab://grafana/webhook/status",
     ];
+    let expected = routes
+        .iter()
+        .copied()
+        .filter(|uri| !uri.contains('{'))
+        .collect::<Vec<_>>();
     let (_, listed) = post_mcp(
         &endpoint,
         request("resources/list", "collections", json!({})),
@@ -301,14 +339,10 @@ async fn resource_discovery_and_error_routes_are_exact() {
         request("resources/templates/list", "templates", json!({})),
     )
     .await;
-    let mut expected_templates = expected
+    let expected_templates = routes
         .iter()
         .map(|uri| format!("{uri}{{?input,filter}}"))
         .collect::<Vec<_>>();
-    expected_templates.extend([
-        "homelab://kubernetes/capabilities/{cluster}{?input,filter}".to_owned(),
-        "homelab://grafana/dashboards/{uid}{?input,filter}".to_owned(),
-    ]);
     assert_eq!(
         listed["result"]["resourceTemplates"]
             .as_array()
@@ -405,6 +439,24 @@ exit 1
             "dashboard",
         ),
         (
+            "homelab://grafana/alert-rules",
+            ".items[0].resource_uri",
+            "homelab://grafana/alert-rules/rule-1",
+            "alert_rule",
+        ),
+        (
+            "homelab://grafana/alerts",
+            ".items[0].resource_uri",
+            "homelab://grafana/alerts/abc123",
+            "alert_instance",
+        ),
+        (
+            "homelab://grafana/silences",
+            ".items[0].resource_uri",
+            "homelab://grafana/silences/silence-active",
+            "silence",
+        ),
+        (
             "homelab://kubernetes/clusters",
             ".result.clusters[0].capabilities_uri",
             "homelab://kubernetes/capabilities/test",
@@ -435,9 +487,17 @@ exit 1
         .await;
         let item: Value =
             serde_json::from_str(item["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-        if result_type == "dashboard" {
+        if result_type != "capabilities" {
             assert_eq!(item["result_type"], result_type);
-            assert_eq!(item["result"]["uid"], "dash-1");
+            let key = match result_type {
+                "alert_instance" => "fingerprint",
+                "silence" => "silence_id",
+                _ => "uid",
+            };
+            assert_eq!(
+                item["result"][key],
+                expected_link.rsplit('/').next().unwrap()
+            );
         } else {
             assert_eq!(item["type"], result_type);
             assert!(
@@ -500,6 +560,13 @@ async fn skills_and_catalog_reads_share_global_scope_and_origin_protection() {
     let endpoint = format!("{origin}/mcp");
     for (method, params) in [
         ("skills/list", json!({})),
+        ("events/list", json!({})),
+        ("events/stream", json!({"name":"grafana.alert"})),
+        ("resources/read", json!({"uri":"homelab://events"})),
+        (
+            "resources/read",
+            json!({"uri":"homelab://grafana/webhook/status"}),
+        ),
         ("resources/list", json!({})),
         ("resources/templates/list", json!({})),
         (
@@ -538,14 +605,16 @@ async fn skills_and_catalog_reads_share_global_scope_and_origin_protection() {
             if method == "resources/read" {
                 call = call.header("mcp-name", params["uri"].as_str().unwrap());
             }
+            if method == "events/stream" {
+                call = call.header("mcp-name", "grafana.alert");
+            }
             if bad_origin {
                 call = call.header("origin", "https://attacker.example");
             }
-            let response = call
-                .json(&request(method, "protected-skills", params.clone()))
-                .send()
-                .await
-                .unwrap();
+            let mut body = request(method, "protected-skills", params.clone());
+            body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"] =
+                json!({"extensions":{"io.modelcontextprotocol/events":{}}});
+            let response = call.json(&body).send().await.unwrap();
             assert_eq!(response.status(), expected, "{method} {token:?}");
             if expected != StatusCode::OK {
                 let text = response.text().await.unwrap();

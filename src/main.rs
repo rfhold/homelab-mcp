@@ -37,17 +37,23 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .map_err(std::io::Error::other)?,
     );
     let services = Arc::new(Services::production(&config, pool).map_err(std::io::Error::other)?);
-    let mcp =
-        mcp::router(&config.oauth, services, &runtime.server).map_err(std::io::Error::other)?;
+    let mcp = mcp::router(&config.oauth, services.clone(), &runtime.server)
+        .map_err(std::io::Error::other)?;
     let router = app::router(
         runtime.clone(),
         runtime.server.router(),
         runtime.oidc.router(),
-        mcp,
+        mcp.merge(services.webhook_router()),
     );
     let listener = TcpListener::bind(LISTEN_ADDR).await?;
     tracing::info!(listen.address = LISTEN_ADDR, "service listening");
     let (shutdown, cleanup_shutdown) = watch::channel(false);
+    let event_shutdown = shutdown.subscribe();
+    let event_task = tokio::spawn(async move {
+        services
+            .run_events(&config.database.url, event_shutdown)
+            .await;
+    });
     let cleanup_runtime = runtime.clone();
     let cleanup_task = tokio::spawn(cleanup_loop(
         cleanup_shutdown,
@@ -68,6 +74,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .await;
     shutdown.send_replace(true);
     let _ = cleanup_task.await;
+    let _ = event_task.await;
     tracing::info!("service shutdown started");
     profiling.shutdown();
     tracing::info!("service shutdown complete");

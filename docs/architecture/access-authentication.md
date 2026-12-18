@@ -16,6 +16,8 @@ The resource value has exact-string semantics. Alternate origins, paths, query s
 
 Each `/mcp` request stands alone after token validation. The service requires no MCP session identifier and stores no MCP protocol session state.
 
+The same OAuth and Origin checks cover event discovery, streams, and history. All authorized clients share the event log. A cursor identifies a position and grants no access. The optional [Grafana webhook](alert-events.md) accepts only timestamped HMAC requests outside `/mcp`. Its secret grants no MCP access.
+
 Every MCP request must use a locally issued ES256 JWT access token. Each token must use JWT type `at+jwt` and contain the exact global scope set: `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`.
 
 The global set gates every implemented tool, including Grafana, Tekton, Kubernetes, Ceph, machines, and deploys. Waltr requests all eight scopes automatically. It does not enforce access per tool or action.

@@ -1,6 +1,7 @@
 pub mod app;
 pub mod config;
 pub mod database;
+mod events;
 mod http_client;
 mod integrations;
 pub mod inventory;

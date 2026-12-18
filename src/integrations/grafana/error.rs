@@ -3,6 +3,7 @@ use crate::tool_error::ToolError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     InvalidArguments,
+    NotFound,
     CapacityExhausted,
     Timeout,
     Unauthorized,
@@ -22,6 +23,11 @@ impl Error {
         let query_rejected = format!("Grafana rejected the {query_name} query.");
         let (code, message, retryable) = match self {
             Self::InvalidArguments => ("invalid_arguments", invalid_arguments, false),
+            Self::NotFound => (
+                "not_found",
+                "The requested Grafana resource was not found.".to_owned(),
+                false,
+            ),
             Self::CapacityExhausted => (
                 "capacity_exhausted",
                 "Grafana request capacity is currently exhausted.".to_owned(),

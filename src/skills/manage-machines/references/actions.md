@@ -1,6 +1,6 @@
 # Machine And Deploy Actions
 
-Read inventory through `homelab://machines` with optional input `limit` (1-100), and approved deploy definitions through `homelab://deploys` with empty input. Listing does not authorize writes or execution.
+Read `homelab://machines` with optional `limit` (1-100). Read `homelab://deploys` with empty input. Follow `resource_uri` to `homelab://machines/{id}` or `homelab://deploys/{name}` for exact details. Check `page.truncated` before a conclusion about absence. Discovery grants no write or execution authority.
 
 Consequential tools: `create` for `machine.create`, `execute` for update and host trust, and `destroy` for `machine.delete`:
 

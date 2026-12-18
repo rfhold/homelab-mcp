@@ -787,7 +787,7 @@ impl HomelabMcp {
             () = cancellation => return tekton_tool_error("workflow", TektonError::MutationOutcomeUnknown),
         };
         match result {
-            Ok(output) => json_result(output),
+            Ok(output) => resources::links::tekton(output),
             Err(error) => tekton_tool_error("workflow", error),
         }
     }
@@ -802,7 +802,7 @@ impl HomelabMcp {
             () = cancellation => return tekton_tool_error("run", TektonError::MutationOutcomeUnknown),
         };
         match result {
-            Ok(output) => json_result(output),
+            Ok(output) => resources::links::tekton(output),
             Err(error) => tekton_tool_error("run", error),
         }
     }
@@ -817,7 +817,7 @@ impl HomelabMcp {
             () = cancellation => return tekton_tool_error("run", TektonError::MutationOutcomeUnknown),
         };
         match result {
-            Ok(output) => json_result(output),
+            Ok(output) => resources::links::tekton(output),
             Err(error) => tekton_tool_error("run", error),
         }
     }
@@ -984,7 +984,8 @@ impl HomelabMcp {
             .execute_cancelled(&command, cancellation)
             .await
         {
-            Ok(output) => json_result(
+            Ok(output) => resources::links::kubernetes(
+                &command,
                 serde_json::to_value(output).expect("Kubernetes mutation result must serialize"),
             ),
             Err(error) => kubernetes_tool_error(subject, error),
@@ -1196,7 +1197,7 @@ impl HomelabMcp {
             () = cancellation => return ceph_tool_error(subject, CephError::MutationOutcomeUnknown),
         };
         match result {
-            Ok(output) => json_result(output),
+            Ok(output) => resources::links::ceph(output),
             Err(error) => ceph_tool_error(subject, error),
         }
     }
@@ -1208,14 +1209,21 @@ impl HomelabMcp {
         context: ServerContext,
     ) -> ServerResult<McpToolResult> {
         let _progress_heartbeat = self.progress_heartbeat(&context);
+        if !(1..=100).contains(&input.limit) {
+            return Ok(invalid_machine_arguments());
+        }
         let result = tokio::select! {
-            result = self.services.inventory.list(input.limit) => result,
+            result = self.services.inventory.list_with_lookahead(input.limit) => result,
             () = context.cancelled() => return Err(ServerError::internal("request cancelled")),
         };
         Ok(match result {
-            Ok(machines) => json_result(
-                json!({"machines": machines.iter().map(machine_json).collect::<Vec<_>>() }),
-            ),
+            Ok(machines) => {
+                let limit = usize::from(input.limit);
+                let truncated = machines.len() > limit;
+                json_result(
+                    json!({"machines":machines.iter().take(limit).map(machine_json).collect::<Vec<_>>(), "truncated":truncated}),
+                )
+            }
             Err(error) => inventory_tool_error(error),
         })
     }
@@ -1285,7 +1293,9 @@ impl HomelabMcp {
             () = context.cancelled() => return Ok(inventory_outcome_unknown()),
         };
         Ok(match result {
-            Ok(()) => json_result(json!({"machine_id": id.to_string(), "deleted": true})),
+            Ok(()) => json_result(
+                json!({"machine_id": id.to_string(), "deleted": true, "machines_uri":"homelab://machines"}),
+            ),
             Err(error) => inventory_tool_error(error),
         })
     }
@@ -1367,6 +1377,7 @@ impl HomelabMcp {
         machine: Machine,
         cancellation: impl Future<Output = ()> + Send,
     ) -> McpToolResult {
+        let machine_id = machine.id.to_string();
         let mut cancellation = Box::pin(cancellation);
         let result = self
             .services
@@ -1374,9 +1385,11 @@ impl HomelabMcp {
             .run_cancelled(deploy_id, machine, cancellation.as_mut())
             .await;
         match result {
-            Ok(output) => {
-                json_result(serde_json::to_value(output).expect("deploy result must serialize"))
-            }
+            Ok(output) => resources::links::deploy(
+                serde_json::to_value(output).expect("deploy result must serialize"),
+                deploy_id,
+                &machine_id,
+            ),
             Err(error) => deploy_tool_error(error),
         }
     }
@@ -1388,6 +1401,7 @@ fn parse_machine_id(value: &str) -> Option<Uuid> {
 
 fn machine_json(machine: &Machine) -> serde_json::Value {
     json!({
+        "resource_uri": format!("homelab://machines/{}",machine.id),
         "id": machine.id.to_string(),
         "display_name": machine.display_name,
         "ssh_host": machine.ssh_host,
@@ -1474,7 +1488,8 @@ fn json_result(output: serde_json::Value) -> McpToolResult {
         .expect("unfiltered JSON output must produce a tool result")
 }
 
-fn silence_result(output: serde_json::Value) -> McpToolResult {
+fn silence_result(mut output: serde_json::Value) -> McpToolResult {
+    resources::links::silence(&mut output);
     let silence_id = output["silence_id"].as_str().unwrap_or("unknown");
     McpToolResult::new(json!({
         "content": [{"type":"text","text":format!("Created Grafana silence {silence_id}.")}],
@@ -1800,6 +1815,7 @@ mod tests {
             .collect()
     }
 
+    mod events;
     mod skills_contract;
 
     async fn post_mcp(endpoint: &str, body: Value) -> (StatusCode, Value) {
@@ -2544,7 +2560,7 @@ mod tests {
         );
         assert_eq!(
             discover["result"]["capabilities"],
-            json!({"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false},"extensions":{"io.modelcontextprotocol/skills":{}}})
+            json!({"tools":{"listChanged":false},"resources":{"listChanged":false,"subscribe":false},"extensions":{"io.modelcontextprotocol/skills":{},"io.modelcontextprotocol/events":{}}})
         );
         assert_eq!(discover["result"]["cacheScope"], "private");
         assert_eq!(discover["result"]["ttlMs"], 0);
@@ -2594,19 +2610,27 @@ mod tests {
                 "instance"
             ])
         );
-        let resources = find_schema("query", "kubernetes.resource_list");
-        assert_eq!(resources["anyOf"].as_array().unwrap().len(), 2);
-        assert!(resources["anyOf"][0]["properties"].get("labels").is_some());
-        assert!(
-            resources["anyOf"][1]["properties"]
-                .get("namespace")
-                .is_none()
+        let query = action_schemas(tools.iter().find(|tool| tool["name"] == "query").unwrap());
+        let actions = query
+            .iter()
+            .map(|a| a["action"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actions,
+            [
+                "grafana.logql.query",
+                "grafana.promql.query",
+                "grafana.traceql.search",
+                "grafana.profile.merge",
+                "grafana.render.dashboard",
+                "grafana.render.panel",
+                "tekton.run.wait",
+                "tekton.task.logs",
+                "kubernetes.pod_logs",
+                "ceph.metrics.summary",
+                "ceph.osd.safe-to-destroy"
+            ]
         );
-        for action in ["ceph.osd.list", "ceph.device.list", "ceph.task.list"] {
-            let schema = find_schema("query", action);
-            assert_eq!(schema["properties"]["limit"]["minimum"], 1);
-            assert_eq!(schema["properties"]["limit"]["maximum"], 100);
-        }
         for action in ["ceph.osd.destroy", "ceph.osd.purge"] {
             assert_eq!(
                 find_schema("destroy", action)["required"],
@@ -2616,13 +2640,9 @@ mod tests {
         let weight = find_schema("execute", "ceph.osd.reweight");
         assert_eq!(weight["properties"]["weight"]["minimum"], 0.0);
         assert_eq!(weight["properties"]["weight"]["maximum"], 1.0);
-        for action in ["tekton.run.get", "tekton.run.status", "tekton.run.wait"] {
-            assert_eq!(find_schema("query", action)["required"], json!(["run_id"]));
-        }
-        assert!(
-            find_schema("query", "tekton.run.list")["properties"]
-                .get("revision")
-                .is_some()
+        assert_eq!(
+            find_schema("query", "tekton.run.wait")["required"],
+            json!(["run_id"])
         );
         assert_eq!(
             find_schema("create", "grafana.silence.create")["required"],
@@ -2632,7 +2652,7 @@ mod tests {
         let (_, listed) =
             post_mcp(&endpoint, request("resources/list", "resources", json!({}))).await;
         let catalogs = listed["result"]["resources"].as_array().unwrap();
-        assert_eq!(catalogs.len(), 9);
+        assert_eq!(catalogs.len(), 14);
         for uri in [
             "homelab://kubernetes/clusters",
             "homelab://ceph/clusters",
@@ -2653,7 +2673,7 @@ mod tests {
         )
         .await;
         let templates = templates["result"]["resourceTemplates"].as_array().unwrap();
-        assert_eq!(templates.len(), 11);
+        assert_eq!(templates.len(), 42);
         assert!(templates.iter().all(|template| {
             template["description"]
                 .as_str()
@@ -2674,6 +2694,12 @@ mod tests {
                 "api_request_rate",
             ),
             (
+                "homelab://grafana/silences",
+                "silences",
+                "silence_id",
+                "silence-active",
+            ),
+            (
                 "homelab://grafana/dashboards",
                 "dashboards",
                 "title",
@@ -2690,6 +2716,25 @@ mod tests {
                     .unwrap();
             assert_eq!(value["result_type"], result_type);
             assert_eq!(value["result"][0][field], expected);
+            assert_eq!(value["items"], value["result"]);
+            assert_eq!(value["page"]["truncated"], value["truncated"]);
+            assert!(value["observedAt"].is_string());
+            if matches!(result_type, "alert_rules" | "silences") {
+                let detail_uri = value["items"][0]["resource_uri"].as_str().unwrap();
+                let (_, detail) = post_mcp(
+                    &endpoint,
+                    request(
+                        "resources/read",
+                        "grafana-detail",
+                        json!({"uri":detail_uri}),
+                    ),
+                )
+                .await;
+                let detail: Value =
+                    serde_json::from_str(detail["result"]["contents"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(detail["result"], value["items"][0]);
+            }
         }
         let (_, dashboard) = post_mcp(
             &endpoint,
@@ -2805,7 +2850,10 @@ mod tests {
         assert_eq!(structured["silence_id"], "silence-123");
         assert!(structured["starts_at"].is_string());
         assert!(structured["ends_at"].is_string());
-        assert_eq!(structured.as_object().unwrap().len(), 3);
+        assert_eq!(
+            structured["resource_uri"],
+            "homelab://grafana/silences/silence-123"
+        );
         assert_eq!(
             silence["result"]["content"][0]["text"],
             "Created Grafana silence silence-123."
@@ -2814,12 +2862,9 @@ mod tests {
         let (_, filtered) = post_mcp(
             &endpoint,
             request(
-                "tools/call",
+                "resources/read",
                 "filtered-alerts",
-                json!({
-                    "name": "query",
-                    "arguments":{"action":"grafana.alert-instance.list","input":{},"filter":".result[]"}
-                }),
+                json!({"uri":"homelab://grafana/alerts?filter=.items%5B%5D"}),
             ),
         )
         .await;
@@ -2830,15 +2875,28 @@ mod tests {
             "inhibited": false,
             "labels": {"alertname": "APIError"},
             "silenced": false,
+            "silenced_by": [],
+            "resource_uri":"homelab://grafana/alerts/abc123",
             "starts_at": "2026-08-10T12:00:00.000000000Z",
             "state": "active",
             "updated_at": "2026-08-10T12:01:00.000000000Z"
         });
-        assert_eq!(filtered["result"]["structuredContent"], expected_filtered);
         assert_eq!(
-            filtered["result"]["content"][0]["text"],
+            filtered["result"]["contents"][0]["text"],
             expected_filtered.to_string()
         );
+        let (_, alert) = post_mcp(
+            &endpoint,
+            request(
+                "resources/read",
+                "alert",
+                json!({"uri":expected_filtered["resource_uri"]}),
+            ),
+        )
+        .await;
+        let detail: Value =
+            serde_json::from_str(alert["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(detail["result"], expected_filtered);
 
         grafana_task.abort();
         mcp_task.abort();
@@ -2887,6 +2945,7 @@ mod tests {
         let origin = url::Url::parse(&format!("{upstream_origin}/")).unwrap();
         let handler = Arc::new(HomelabMcp {
             services: Arc::new(Services {
+                events: crate::events::Events::inert(),
                 grafana: GrafanaClient::for_test(origin.clone(), std::time::Duration::from_secs(1)),
                 tekton: crate::integrations::tekton::TektonClient::for_test(
                     origin,
@@ -2926,21 +2985,21 @@ mod tests {
         let (_, response) = post_mcp(
             &format!("{mcp_origin}/mcp"),
             request(
-                "tools/call",
+                "resources/read",
                 "run-status",
-                json!({
-                    "name": "query",
-                    "arguments":{
-                        "action":"tekton.run.status",
-                        "input":{"run_id":"pipelines-as-code/run"}
-                    }
-                }),
+                json!({"uri":"homelab://tekton/runs/pipelines-as-code%2Frun/status"}),
             ),
         )
         .await;
         assert_eq!(response["result"]["isError"], Value::Null, "{response}");
-        let result = &response["result"]["structuredContent"];
+        let result: Value =
+            serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap())
+                .unwrap();
         assert_eq!(result["mode"], "status");
+        assert_eq!(
+            result["result"]["tasks_uri"],
+            "homelab://tekton/runs/pipelines-as-code%2Frun/tasks"
+        );
         assert_eq!(result["result_type"], "run_status");
         assert_eq!(result["result"]["repository"], "rfhold/repo");
         assert_eq!(result["failed_tasks"], json!([]));
@@ -3145,18 +3204,17 @@ mod tests {
         let (_, ceph_semantic) = post_mcp(
             &endpoint,
             request(
-                "tools/call",
+                "resources/read",
                 "ceph-semantic",
-                json!({
-                    "name": "query",
-                    "arguments":{"action":"ceph.status.get","input":{"cluster":"Bad.Name"}}
-                }),
+                json!({"uri":"homelab://ceph/clusters/Bad.Name/status"}),
             ),
         )
         .await;
-        assert_eq!(ceph_semantic["result"]["isError"], true);
+        assert_eq!(ceph_semantic["error"]["code"], -32602);
+        let detail: Value =
+            serde_json::from_str(ceph_semantic["error"]["message"].as_str().unwrap()).unwrap();
         assert_eq!(
-            ceph_semantic["result"]["structuredContent"]["error"],
+            detail["error"],
             json!({
                 "code":"invalid_arguments",
                 "message":"The Ceph status arguments are invalid.",

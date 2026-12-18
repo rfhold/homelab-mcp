@@ -6,7 +6,7 @@ This document defines locally implemented behavior. Rust runtime code, MCP regis
 
 ## Tool Surfaces
 
-Configured clusters are resources; live reads use `query`, mark/reweight/scrub use `execute`, and OSD destruction/purge use `destroy`. The [uniform MCP interface](../../architecture/mcp-interface.md) owns exact public domain-prefixed names, schemas, resources, annotations, and routing. Focused specifications retain unqualified backend operation labels. No help actions or compatibility aliases exist.
+Cluster catalogs and live snapshots use resources. Metrics and safety checks use `query`. Mark, reweight, and scrub use `execute`. OSD destruction and purge use `destroy`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
 Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
 

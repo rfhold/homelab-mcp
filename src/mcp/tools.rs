@@ -33,33 +33,18 @@ macro_rules! catalog {
 }
 
 catalog! {
-    "query", "Query bounded live state, logs, runs, observability signals and rendered images." => [
+    "query", "Query Grafana signals and renders, Pod or task logs, Tekton waits and Ceph metrics or destruction safety." => [
         ("grafana.logql.query", logql, LogqlInput),
         ("grafana.promql.query", promql, PromqlInput),
         ("grafana.traceql.search", traceql, TraceqlInput),
         ("grafana.profile.merge", profiles, ProfilesInput),
-        ("grafana.alert-instance.list", alert_instances, AlertInstancesInput),
-        ("grafana.silence.list", list_silences, ListSilencesInput),
         ("grafana.render.dashboard", render_dashboard, RenderDashboardInput),
         ("grafana.render.panel", render_panel, RenderPanelInput),
-        ("tekton.run.list", tekton_runs, RunListInput),
-        ("tekton.run.get", tekton_run, RunGetInput),
-        ("tekton.run.status", tekton_run_status, RunStatusInput),
         ("tekton.run.wait", tekton_run_wait, RunWaitInput),
-        ("tekton.task.list", tekton_tasks, TaskListInput),
         ("tekton.task.logs", tekton_task_logs, TaskLogsInput),
-        ("kubernetes.resource_list", kubernetes_resources, ResourceListInput),
-        ("kubernetes.resource_get", kubernetes_resource, ResourceGetInput),
         ("kubernetes.pod_logs", kubernetes_pod_logs, PodLogsInput),
-        ("ceph.status.get", ceph_status, CephStatusGetInput),
         ("ceph.metrics.summary", ceph_metrics, CephMetricsSummaryInput),
-        ("ceph.osd.list", ceph_osds, CephOsdListInput),
-        ("ceph.osd.get", ceph_osd, CephOsdGetInput),
         ("ceph.osd.safe-to-destroy", ceph_osd_safe_to_destroy, CephOsdSafeToDestroyInput),
-        ("ceph.device.list", ceph_devices, CephDeviceListInput),
-        ("ceph.device.get", ceph_device, CephDeviceGetInput),
-        ("ceph.flags.get", ceph_flags, CephFlagsGetInput),
-        ("ceph.task.list", ceph_tasks, CephTaskListInput),
     ];
     "create", "Create machine inventory, Grafana silences or Jobs from exact CronJobs." => [
         ("grafana.silence.create", create_silence, CreateSilenceInput),

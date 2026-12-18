@@ -4,7 +4,7 @@
 
 Historical runtime evidence records 233 passing Rust tests under Rust 1.96: 231 library tests and two binary tests. It covers local units and in-process/mock HTTP behavior for configuration, OIDC integration, MCP tool dispatch, integrations, inventory, deploys, and cleanup control.
 
-These checks target Waltr stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`. Preview evidence below predates this local dependency migration.
+These checks target Waltr stable tag `v0.3.12` at `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`. Preview evidence below predates this local dependency migration.
 
 Rust 1.95 cannot run the suite because the manifest and Waltr crates require Rust 1.96.
 
@@ -110,7 +110,17 @@ Focused incremental SSE tests cover string and integer progress-token correlatio
 
 ## MCP Skills Contract Coverage
 
-The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage for the extension capability, five packages, all ten raw-byte manifest files, exact frontmatter/root agreement, digest and size integrity, unknown entry/file/cursor errors, and unchanged global authorization and Origin protection. `tools/list` must retain exactly four tools and 46 actions plus nine collection resources and eleven templates, reject all removed help actions, and preserve annotations, semantic filters, errors, images, and progress behavior. Assets must remain included by the Docker build's `src` copy.
+The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage of five packages, ten manifest files, frontmatter, digests, sizes, errors, OAuth, and Origin checks. Assert four tools, 31 actions, 14 fixed resources, and 42 templates. Reject retired actions. Check links, annotations, filters, errors, images, progress, and the Docker build's `src` copy.
+
+## Alert Events
+
+Use a fresh disposable PostgreSQL database named `homelab_events_test` on `127.0.0.1`. Set `HOMELAB_MCP_TEST_DATABASE_URL` to its local connection URL without query parameters. The test refuses a database with a `homelab` schema. It applies migrations, expires test events, and inserts synthetic machine records for inventory pagination and link checks.
+
+```sh
+cargo +1.96.0 test --locked --all-features --lib postgres_webhook_client_replay_and_expiry -- --ignored
+```
+
+Check concurrent retries, cross-instance delivery, stream and resource parity, restart, cursor replay, expiry, shutdown, changed omission counts, and large pages with Waltr's default transport limits. The regular suite covers signature failures, size limits, discovery, and access controls.
 
 ## Grafana Contract Coverage
 

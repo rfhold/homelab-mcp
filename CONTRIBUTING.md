@@ -1,8 +1,8 @@
 # Contributing
 
-The repository implements hosted OAuth, authenticated MCP, and the progressive Grafana runtime. The generic Waltr `mcp` dependency uses stable tag `v0.3.1`.
+The repository implements hosted OAuth, authenticated MCP, and the progressive Grafana runtime. The generic Waltr `mcp` dependency uses stable tag `v0.3.12`.
 
-Cargo locks `mcp` and `mcp-macros` version `0.3.0` from `https://git.holdenitdown.net/rfhold/waltr.git` at `8dd2a558be902d976d1d6ed34b389afd37fc2a08`.
+Cargo locks `mcp` and `mcp-macros` version `0.3.0` from `https://git.holdenitdown.net/rfhold/waltr.git` at `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`.
 
 Historical preview evidence verifies health, readiness, OAuth metadata, and the unauthenticated MCP Bearer challenge. It predates this local Waltr migration. Full browser OAuth and live Grafana queries remain unverified. Production remains excluded.
 

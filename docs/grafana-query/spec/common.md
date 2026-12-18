@@ -6,7 +6,7 @@ This document defines the canonical Grafana tool behavior. Local tests cover uni
 
 ## Tool Surfaces
 
-Grafana definition catalogs are resources; live queries and rendering use `query`, and silence creation uses `create`. The [uniform MCP interface](../../architecture/mcp-interface.md) owns exact public domain-prefixed names, schemas, resources, annotations, and routing. Focused specifications retain unqualified backend operation labels. No help actions or compatibility aliases exist.
+Grafana definitions, current alerts, and silences use resources. Signal queries and renders use `query`. Silence creation uses `create`. The [MCP interface](../../architecture/mcp-interface.md) owns public names, routes, links, and page metadata. Focused specifications describe the underlying integration fields. [Alert events](../../architecture/alert-events.md) cover signed notification history.
 
 Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
 

@@ -2,7 +2,7 @@
 
 ## Query Actions
 
-`query` exposes nine live actions with the `ceph.` prefix. Configured discovery is a resource:
+`query` exposes `ceph.metrics.summary` and `ceph.osd.safe-to-destroy`. Other reads use [resource templates](../../architecture/mcp-interface.md) under `homelab://ceph/clusters/{cluster}`. `/health` returns checks from the same status snapshot. The table uses backend operation labels.
 
 | Action | Contract |
 | --- | --- |

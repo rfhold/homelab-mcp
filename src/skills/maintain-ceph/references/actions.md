@@ -1,16 +1,19 @@
 # Ceph Actions
 
-Discover configured clusters with `homelab://ceph/clusters`.
+Discover clusters with `homelab://ceph/clusters`. Follow the links under `homelab://ceph/clusters/{cluster}`:
+
+- `/status`, `/health`, `/flags` and `/tasks` for cluster state.
+- `/osds`, `/osds/{osd_id}` and `/osds/{osd_id}/devices` for exact OSD and device discovery.
+- `/osds/{osd_id}/devices/{device_id}` for one device.
+
+OSD, device and task lists accept `limit` (1-100). Tasks apply the limit per state. Check `page.truncated` before a conclusion about absence.
 
 Read-only `query`:
 
 | Action | Input |
 | --- | --- |
-| `ceph.status.get`, `ceph.metrics.summary`, `ceph.flags.get` | Exact discovered `cluster`. |
-| `ceph.osd.list`, `ceph.task.list` | `cluster`, optional `limit` (1-100). |
-| `ceph.osd.get`, `ceph.osd.safe-to-destroy` | `cluster`, exact integer `osd_id`. |
-| `ceph.device.list` | `cluster`, `osd_id`, optional `limit` (1-100). |
-| `ceph.device.get` | `cluster`, `osd_id`, exact discovered `device_id`. |
+| `ceph.metrics.summary` | Exact discovered `cluster`. |
+| `ceph.osd.safe-to-destroy` | `cluster`, exact integer `osd_id`. |
 
 Consequential `execute` (mark, reweight, scrub) and `destroy` (destroy, purge) require `cluster` and exact `osd_id`:
 

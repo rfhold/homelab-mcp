@@ -1258,6 +1258,9 @@ describe("standalone resource topology", () => {
     assert.deepEqual((route.spec as any).hostnames, [
       "homelab-mcp.example.test",
     ]);
+    assert.deepEqual((route.spec as any).rules[0].matches, [
+      { path: { type: "PathPrefix", value: "/" } },
+    ]);
     assert.equal((route.spec as any).rules[0].timeouts.request, "0s");
   });
 
@@ -1422,6 +1425,55 @@ describe("standalone resource topology", () => {
         /deployMachineSshEgressCidrs must contain valid IPv4 CIDRs/,
       );
     } finally {
+      setAllConfig(baseConfig);
+    }
+  });
+
+  test("opts into Grafana webhooks only through the preview application Secret", async () => {
+    const baseConfig = allConfig();
+    const secretKey = "homelab-mcp:grafanaWebhookSecret";
+    const daysKey = "homelab-mcp:eventRetentionDays";
+    const fixture = "é".repeat(16);
+    try {
+      await pulumi.runtime.setMocks(mocks, "homelab-mcp", "preview", false);
+      for (const enabled of [false, true]) {
+        setAllConfig(
+          enabled ? { ...baseConfig, [secretKey]: fixture, [daysKey]: "90" } : baseConfig,
+          enabled ? [secretKey] : [],
+        );
+        const start = resources.length;
+        await import(`./index.ts?webhook=${enabled}`);
+        await pulumi.runtime.disconnect();
+        const app = environment();
+        if (enabled) {
+          assert.equal(app.HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET, fixture);
+          assert.equal(app.HOMELAB_MCP_EVENT_RETENTION_DAYS, "90");
+          for (const entry of resources.slice(start)) {
+            if (entry.name !== "homelab-mcp-app") {
+              assert.equal(JSON.stringify(entry.inputs).includes(fixture), false);
+            }
+          }
+        } else {
+          assert.ok(!("HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET" in app));
+          assert.ok(!("HOMELAB_MCP_EVENT_RETENTION_DAYS" in app));
+        }
+      }
+      for (const days of ["0", "91", "1.5", "7d"]) {
+        setAllConfig({ ...baseConfig, [daysKey]: days });
+        await assert.rejects(import(`./index.ts?retention=${days}`), /eventRetentionDays/);
+      }
+      await pulumi.runtime.setMocks(mocks, "homelab-mcp", "prod", false);
+      for (const key of [secretKey, daysKey]) {
+        setAllConfig({
+          ...baseConfig,
+          "homelab-mcp:openbaoEnabled": "false",
+          "homelab-mcp:openbaoCreateSshMount": "false",
+          [key]: key === secretKey ? fixture : "1",
+        }, key === secretKey ? [secretKey] : []);
+        await assert.rejects(import(`./index.ts?prod=${key}`), /preview-only/);
+      }
+    } finally {
+      await pulumi.runtime.setMocks(mocks, "homelab-mcp", "test", false);
       setAllConfig(baseConfig);
     }
   });

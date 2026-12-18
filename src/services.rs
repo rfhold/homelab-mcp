@@ -25,7 +25,10 @@ pub(crate) type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + '
 pub(crate) trait InventoryService: Send + Sync {
     fn create(&self, input: CreateMachine) -> ServiceFuture<'_, Result<Machine, RepositoryError>>;
     fn get(&self, id: Uuid) -> ServiceFuture<'_, Result<Machine, RepositoryError>>;
-    fn list(&self, limit: u16) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>>;
+    fn list_with_lookahead(
+        &self,
+        limit: u16,
+    ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>>;
     fn update(
         &self,
         id: Uuid,
@@ -47,8 +50,11 @@ impl InventoryService for MachineRepository {
     fn get(&self, id: Uuid) -> ServiceFuture<'_, Result<Machine, RepositoryError>> {
         Box::pin(self.get(id))
     }
-    fn list(&self, limit: u16) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
-        Box::pin(self.list(limit))
+    fn list_with_lookahead(
+        &self,
+        limit: u16,
+    ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
+        Box::pin(self.list_with_lookahead(limit))
     }
     fn update(
         &self,
@@ -99,6 +105,7 @@ impl DeployService for DeployRunner<OpenBaoClient> {
 
 #[derive(Clone)]
 pub struct Services {
+    pub(crate) events: crate::events::Events,
     pub(crate) grafana: GrafanaClient,
     pub(crate) tekton: TektonClient,
     pub(crate) kubernetes: KubernetesCatalog,
@@ -108,6 +115,18 @@ pub struct Services {
 }
 
 impl Services {
+    pub fn webhook_router(&self) -> axum::Router {
+        self.events.router()
+    }
+
+    pub async fn run_events(
+        &self,
+        database_url: &str,
+        shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
+        self.events.run(database_url, shutdown).await;
+    }
+
     pub fn production(config: &Config, pool: PgPool) -> Result<Self, String> {
         let mut redactions = vec![
             config.database.url.clone(),
@@ -115,6 +134,9 @@ impl Services {
             config.integrations.grafana.token.expose().to_owned(),
         ];
         add_common_tekton_redactions(&mut redactions, &config.integrations.tekton);
+        if let Some(secret) = &config.integrations.grafana.webhook_secret {
+            redactions.push(secret.expose().to_owned());
+        }
         if let Ok(database_url) = Url::parse(&config.database.url)
             && let Some(password) = database_url.password()
         {
@@ -160,6 +182,7 @@ impl Services {
         )
         .map_err(|_| "failed to initialize deploy runner".to_owned())?;
         Ok(Self {
+            events: crate::events::Events::new(pool.clone(), &config.integrations.grafana),
             grafana: GrafanaClient::production(
                 config.integrations.grafana.origin.clone(),
                 config.integrations.grafana.token.clone(),
@@ -207,6 +230,7 @@ impl Services {
     #[cfg(test)]
     pub(crate) fn new(grafana: GrafanaClient) -> Self {
         Self {
+            events: crate::events::Events::inert(),
             grafana,
             tekton: TektonClient::disabled_for_test(),
             kubernetes: KubernetesCatalog::inert_for_test(),
@@ -238,7 +262,10 @@ impl InventoryService for InertInventory {
     fn get(&self, _: Uuid) -> ServiceFuture<'_, Result<Machine, RepositoryError>> {
         Box::pin(async { Err(RepositoryError::NotFound) })
     }
-    fn list(&self, _: u16) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
+    fn list_with_lookahead(
+        &self,
+        _: u16,
+    ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
     fn update(

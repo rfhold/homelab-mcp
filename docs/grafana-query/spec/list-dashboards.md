@@ -8,6 +8,8 @@ Tags are sorted and deduplicated. Query parameters are emitted deterministically
 
 ## Result
 
-The result has mode `list`, result type `dashboards`, and upstream-ordered dashboard summaries containing only `uid`, `title`, `folder_uid`, `folder_title`, and `tags`. Folder fields may be null. Database IDs, URLs, URIs, slugs, internal sort data, and raw JSON are omitted.
+The result has mode `list`, result type `dashboards`, and dashboard summaries in upstream order. Summaries contain `uid`, `title`, `folder_uid`, `folder_title`, `tags`, and `resource_uri` for valid UIDs. Folder fields can be null. The service omits database IDs, upstream URLs, slugs, internal sort data, and raw JSON.
+
+For a full page the reader probes the next page with the same limit under the original deadline. Follow `next_uri` when `page.hasMore` is true.
 
 The shared 4 MiB upstream body, URL, timeout, concurrency, authorization, error, filtering, and telemetry contracts apply.

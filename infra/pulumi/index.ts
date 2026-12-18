@@ -95,6 +95,35 @@ const deployMachineSshEgressCidrs =
       );
 validateOpenBaoStack(pulumi.getStack(), openbaoEnabled, openbaoCreateSshMount);
 
+const grafanaWebhookSecret = config.getSecret("grafanaWebhookSecret");
+const eventRetentionDays = config.get("eventRetentionDays");
+if (
+  pulumi.getStack() !== "preview" &&
+  (grafanaWebhookSecret !== undefined || eventRetentionDays !== undefined)
+) {
+  throw new Error("grafanaWebhookSecret and eventRetentionDays are preview-only");
+}
+if (
+  eventRetentionDays !== undefined &&
+  (!/^\d+$/.test(eventRetentionDays) ||
+    Number(eventRetentionDays) < 1 ||
+    Number(eventRetentionDays) > 90)
+) {
+  throw new Error("eventRetentionDays must be an integer from 1 to 90");
+}
+const webhookSecret = grafanaWebhookSecret?.apply((secret) => {
+  if (
+    Buffer.byteLength(secret) < 32 ||
+    secret.trim() !== secret ||
+    /\p{Cc}/u.test(secret)
+  ) {
+    throw new Error(
+      "grafanaWebhookSecret requires at least 32 bytes without surrounding whitespace or control characters",
+    );
+  }
+  return secret;
+});
+
 const kubernetesProviders = new Map(
   kubernetesClusters.map((cluster) => [
     cluster.name,
@@ -873,6 +902,8 @@ const appSecret = new k8s.core.v1.Secret(
       HOMELAB_MCP_OAUTH_WRAPPING_KEYS_FILE: wrappingKeyFile,
       HOMELAB_MCP_GRAFANA_URL: grafanaUrl,
       HOMELAB_MCP_GRAFANA_TOKEN: pulumi.secret(grafanaToken.key),
+      ...(webhookSecret && { HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET: webhookSecret }),
+      ...(eventRetentionDays && { HOMELAB_MCP_EVENT_RETENTION_DAYS: eventRetentionDays }),
       HOMELAB_MCP_FORGEJO_ORIGIN: forgejoOrigin,
       HOMELAB_MCP_FORGEJO_TOKEN: forgejoToken.output,
       HOMELAB_MCP_TEKTON_NAMESPACE: tektonNamespace,

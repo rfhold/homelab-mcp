@@ -40,6 +40,6 @@ A validation failure or process spawn failure before dispatch returns `mutation_
 
 Every non-success process outcome after spawn, including a numeric exit, signal, timeout, cancellation, wait failure, or output/pipe failure, returns non-retryable `mutation_outcome_unknown`. The service does not parse stderr to infer a definite API rejection, and the mutation can already exist in cluster state.
 
-After `mutation_outcome_unknown`, the caller must use `query` to inspect the exact object before another mutation. CronJob trigger recovery must inspect Jobs and the source CronJob.
+After `mutation_outcome_unknown`, read the exact resource before another mutation. For CronJob trigger recovery, inspect Jobs and the source CronJob.
 
 No mutation will expose stdout, stderr, raw objects, command lines, credentials, or API origins.

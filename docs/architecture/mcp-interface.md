@@ -2,33 +2,56 @@
 
 ## Discovery And Reads
 
-Configuration and definition catalogs use `resources/list`, `resources/templates/list`, and `resources/read`. Live state, logs, runs, tasks, waits, observability queries, and rendered images remain tools. This is a hard cutover from the former domain-specific tools; no aliases or generated help actions remain.
+Discover 14 fixed resources with `resources/list` and 42 templates with `resources/templates/list`. Use `resources/read` for catalogs, live snapshots, and [alert history](alert-events.md). The server rejects former list, get, and run status actions. Clients must switch to the resource routes below. No aliases or generated help actions remain.
 
-| Collection URI | Content |
+| Fixed URI | Content |
 | --- | --- |
 | `homelab://kubernetes/clusters` | Configured cluster identities; no live objects. |
 | `homelab://ceph/clusters` | Configured Ceph cluster identities. |
 | `homelab://grafana/dashboards` | Bounded normalized dashboard inventory. |
 | `homelab://grafana/alert-rules` | Alert-rule definitions, not active alerts. |
 | `homelab://grafana/recording-rules` | Recording-rule definitions. |
+| `homelab://grafana/alerts` | Current alert instances with optional `matchers` and `limit`. |
+| `homelab://grafana/silences` | Silences with optional `state` and `limit`. |
+| `homelab://grafana/webhook/status` | Receiver status and rejection count. |
+| `homelab://events` | Poll retained alert events with an optional cursor. |
+| `homelab://events/status` | Retention, count, and cursor bounds. |
 | `homelab://tekton/repositories` | Authorized PAC repository definitions. |
 | `homelab://tekton/workflows` | Workflow definitions, not runs. |
 | `homelab://machines` | Machine inventory and public host-trust status. |
 | `homelab://deploys` | Approved deploy definitions, not execution. |
 
-Each collection has a `{?input,filter}` template. The two identity templates are `homelab://kubernetes/capabilities/{cluster}{?input,filter}` and `homelab://grafana/dashboards/{uid}{?input,filter}`. Template descriptions contain JSON input schemas, including existing limits. Path identities are percent-encoded once; they must not be repeated in `input`.
+Every route has a `{?input,filter}` template. Template descriptions contain JSON input schemas. Percent-encode each identity once. Keep path identities out of `input`. For example, `homelab://tekton/runs/ci%2Fbuild-42/status` selects `ci/build-42`.
 
-Dashboard collection entries add `resource_uri` for identities that pass the exact dashboard reader's validation. Kubernetes cluster entries add `capabilities_uri`. Each link uses the canonical `homelab://` identity route with percent-encoded path components. The resource adapter preserves all original fields and adds links before optional projection. Other collections emit no unsupported item links. These additions affect resource contents only; integration handlers retain their original output.
+| Prefix | Additional paths |
+| --- | --- |
+| `homelab://grafana` | `/dashboards/{uid}`, `/alert-rules/{uid}`, `/alerts/{fingerprint}`, `/silences/{id}` |
+| `homelab://kubernetes` | `/capabilities/{cluster}` |
+| `homelab://kubernetes/clusters/{cluster}` | `/namespaces`, `/resources/{kind}`, `/resources/{kind}/{name}` |
+| `homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}` | `/resources/{kind}`, `/resources/{kind}/{name}` |
+| `homelab://ceph/clusters/{cluster}` | `/status`, `/health`, `/flags`, `/tasks`, `/osds`, `/osds/{osd_id}` |
+| `homelab://ceph/clusters/{cluster}/osds/{osd_id}` | `/devices`, `/devices/{device_id}` |
+| `homelab://tekton/repositories` | `/{repo}`, `/{repo}/workflows`, `/{repo}/workflows/{workflow}`, `/{repo}/runs` |
+| `homelab://tekton/runs` | `/{run_id}`, `/{run_id}/status`, `/{run_id}/tasks` |
+| `homelab://machines` | `/{id}` (UUID) |
+| `homelab://deploys` | `/{name}` (catalog ID) |
+| `homelab://events` | `/{id}` (decimal event ID) |
 
-`input` is a percent-encoded JSON object and defaults to `{}`. `filter` is an optional percent-encoded jq expression over normalized JSON. Unknown or duplicate parameters, non-object input, invalid identities, and URIs over 8192 bytes are rejected. Fragment identifiers are not supported. Listings are complete, without pagination; cursors are rejected.
+Follow `resource_uri` and related links before a tool call. For example, follow `capabilities_uri` and `namespaces_uri` to select an approved Kubernetes kind and namespace. Tekton repository IDs use `owner/repo`. Workflow IDs include the revision digest. Exact reads repeat upstream authorization and validation. Mutable objects can disappear between reads. Links grant no mutation authority.
+
+Collections include `observedAt`, `items`, and `page` alongside integration fields. `page.truncated` signals omissions. `page.hasMore` means the server offers a continuation. Dashboards expose `next_uri` for the next page. Event pages expose `page.nextCursor`. Other snapshots return a null cursor. Narrow the input when a snapshot omits results without a continuation. Check Tekton `partial_failures` separately.
+
+Waltr clients default to 64 KiB per SSE line and 1 MiB per message. Event pages account for this limit. For large snapshots, request a smaller `limit` or use `filter` to project the fields you need. Clients expecting larger responses, such as rendered images, can set explicit bounds with `McpClient::connect_with_transport_limits`.
+
+`input` is a percent-encoded JSON object and defaults to `{}`. `filter` is an optional percent-encoded jq expression over normalized JSON. The server rejects unknown or duplicate parameters, non-object input, invalid identities, fragments, and URIs over 8192 bytes. Discovery lists reject cursors.
 
 For example, read `homelab://grafana/dashboards?input=%7B%22limit%22%3A1%7D&filter=.result` to request at most one dashboard and project its normalized result list. Resource contents echo the requested URI and use `application/json`; projections use the pinned MCP JSON-result primitive, which wraps non-object values in a `result` field. Catalog errors use JSON-RPC errors and retain the safe semantic error code, message, and retryability in their message. Skill files retain their separate `skill://` identities and exact authored Markdown bytes; see [MCP Skills](mcp-skills.md).
 
 ## Uniform Tools
 
-`tools/list` advertises exactly four tools and 46 actions. Every tool accepts `action`, typed action-specific `input`, and optional jq-compatible `filter`. Public action names include a domain prefix. No editable source text is exposed, so there is no `edit` tool; structured machine fields and operational commands are not document edits.
+`tools/list` advertises four tools and 31 actions. Every tool accepts `action`, typed action-specific `input`, and optional jq-compatible `filter`. Public action names include a domain prefix.
 
-Waltr v0.3.1 advertises the input alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema and require input for typed actions.
+Waltr advertises the input alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema and require input for typed actions.
 
 | Tool | Annotations |
 | --- | --- |
@@ -39,10 +62,10 @@ Waltr v0.3.1 advertises the input alternatives under `properties.input.anyOf`. R
 
 | Tool | Domain | Exact actions |
 | --- | --- | --- |
-| `query` | Grafana | `grafana.logql.query`, `grafana.promql.query`, `grafana.traceql.search`, `grafana.profile.merge`, `grafana.alert-instance.list`, `grafana.silence.list`, `grafana.render.dashboard`, `grafana.render.panel` |
-| `query` | Tekton | `tekton.run.list`, `tekton.run.get`, `tekton.run.status`, `tekton.run.wait`, `tekton.task.list`, `tekton.task.logs` |
-| `query` | Kubernetes | `kubernetes.resource_list`, `kubernetes.resource_get`, `kubernetes.pod_logs` |
-| `query` | Ceph | `ceph.status.get`, `ceph.metrics.summary`, `ceph.osd.list`, `ceph.osd.get`, `ceph.osd.safe-to-destroy`, `ceph.device.list`, `ceph.device.get`, `ceph.flags.get`, `ceph.task.list` |
+| `query` | Grafana | `grafana.logql.query`, `grafana.promql.query`, `grafana.traceql.search`, `grafana.profile.merge`, `grafana.render.dashboard`, `grafana.render.panel` |
+| `query` | Tekton | `tekton.run.wait`, `tekton.task.logs` |
+| `query` | Kubernetes | `kubernetes.pod_logs` |
+| `query` | Ceph | `ceph.metrics.summary`, `ceph.osd.safe-to-destroy` |
 | `create` | Grafana, Kubernetes, machines | `grafana.silence.create`, `kubernetes.cronjob_trigger`, `machine.create` |
 | `execute` | Tekton | `tekton.workflow.dispatch`, `tekton.run.rerun`, `tekton.run.cancel` |
 | `execute` | Kubernetes | `kubernetes.workload_restart`, `kubernetes.workload_scale`, `kubernetes.cronjob_suspend` |
@@ -58,4 +81,4 @@ The same hosted authorization, complete global scope set, Origin checks, `Server
 
 Read or discovery intent does not authorize mutations. Every consequential action requires an explicit exact-target decision. Ceph destroy and purge retain explicit confirmation and a fresh same-call safe-to-destroy check. Tekton cancellation retains its resourceVersion guard. Machine connection updates preserve trust; host-key clearing and replacement remain separate explicit operations. Unknown outcomes require inspection rather than automatic retries. No raw Kubernetes or Grafana manifests, arbitrary commands, secrets, or writable resource documents are exposed.
 
-[`src/mcp/tools.rs`](../../src/mcp/tools.rs) builds schemas and dispatch with public primitives from the unchanged immutable MCP Git dependency. [`src/mcp/resources.rs`](../../src/mcp/resources.rs) serves resource catalogs and forwards calls to existing integration handlers in [`src/mcp.rs`](../../src/mcp.rs). No unpublished macro API or local path dependency is required.
+[`src/mcp/tools.rs`](../../src/mcp/tools.rs) defines tool schemas and dispatch. [`src/mcp/resources.rs`](../../src/mcp/resources.rs) registers resource routes, input schemas, and handlers. [`src/mcp.rs`](../../src/mcp.rs) connects them to the integrations.

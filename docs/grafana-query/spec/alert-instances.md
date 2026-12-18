@@ -1,8 +1,8 @@
-# Alert Instances Action Specification
+# Alert Instance Resources
 
 ## Status
 
-The local interface exposes read-only `query` action `grafana.alert-instance.list`. Local validation and mock Grafana tests cover this invocation. Authenticated preview calls and live alert-instance API behavior remain unverified; historical preview uses the former domain-specific interface.
+Read `homelab://grafana/alerts` for a snapshot or `homelab://grafana/alerts/{fingerprint}` for one exact match. The detail reader checks the whole bounded upstream response before the list limit. For historical state, use [alert events](../../architecture/alert-events.md).
 
 The [shared contract](common.md) owns authorization, tool annotations, fixed-destination transport, limits, errors, filtering, and telemetry.
 
@@ -21,7 +21,7 @@ The action sends `GET /api/alertmanager/grafana/api/v2/alerts` to the fixed Graf
 
 ## Success Result
 
-An unfiltered success has this envelope:
+The list includes these fields plus [collection metadata](../../architecture/mcp-interface.md):
 
 ```json
 {
@@ -31,7 +31,7 @@ An unfiltered success has this envelope:
 }
 ```
 
-Each result contains only `fingerprint`, `starts_at`, `updated_at`, `ends_at`, `state`, `silenced`, `inhibited`, `labels`, and `annotations`. Timestamps are validated and normalized to RFC3339 UTC. `silenced` and `inhibited` report whether Grafana returned any corresponding status references. The list preserves upstream order and contains at most the validated limit.
+Each result includes `fingerprint`, `starts_at`, `updated_at`, `ends_at`, `state`, `silenced`, `silenced_by`, `inhibited`, `labels`, and `annotations`. `silenced_by` contains up to 64 silence IDs. Follow `silence_uris` and `resource_uri` where available. Timestamps use RFC3339 UTC. The list preserves upstream order and reports `truncated` when results exceed the limit.
 
 Fingerprints, states, and source timestamps are bounded to 128 UTF-8 bytes. Labels and annotations use the shared safe-map normalization: at most 64 string entries, non-empty keys of at most 128 bytes, values of at most 4096 bytes, and the exact conservative [URL-field exclusion policy](common.md#read-results-and-errors).
 

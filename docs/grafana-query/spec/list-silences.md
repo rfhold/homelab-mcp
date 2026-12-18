@@ -1,8 +1,8 @@
-# List Silences Action Specification
+# Silence Resources
 
 ## Status
 
-The local interface exposes read-only `query` action `grafana.silence.list`. Local validation and mock Grafana tests cover this invocation. Authenticated preview calls and live silence-list API behavior remain unverified; historical preview uses the former domain-specific interface.
+Read `homelab://grafana/silences` for a snapshot or `homelab://grafana/silences/{id}` for one exact match. The detail reader checks the whole bounded response before the list limit.
 
 The [shared contract](common.md) owns authorization, tool annotations, fixed-destination transport, limits, errors, filtering, and telemetry.
 
@@ -23,7 +23,7 @@ Grafana does not receive the state or limit. The service validates and normalize
 
 ## Success Result
 
-An unfiltered success has this envelope:
+The list includes these fields plus [collection metadata](../../architecture/mcp-interface.md):
 
 ```json
 {
@@ -33,7 +33,7 @@ An unfiltered success has this envelope:
 }
 ```
 
-Each result contains exactly `silence_id`, `state`, `starts_at`, `ends_at`, `created_by`, `comment`, and `matchers`. Timestamps are validated and normalized to RFC3339 UTC. Each matcher contains exactly `name`, `operator`, and `value`; operators are normalized to `=`, `!=`, `=~`, or `!~` from Grafana's equality and regular-expression flags.
+Each result contains `silence_id`, `state`, `starts_at`, `ends_at`, `created_by`, `comment`, and `matchers`, plus `resource_uri` for valid IDs. Timestamps use RFC3339 UTC. Each matcher contains exactly `name`, `operator`, and `value`. Operators use `=`, `!=`, `=~`, or `!~`.
 
 The list contains at most the validated limit. A silence ID, state, or timestamp uses at most 128 UTF-8 bytes. A creator uses at most 512 bytes, a comment uses at most 4096 bytes, and each silence has 1 through 20 matchers. Matcher names use at most 128 bytes and match `[A-Za-z_][A-Za-z0-9_]*`; values use at most 1024 UTF-8 bytes and may be empty.
 

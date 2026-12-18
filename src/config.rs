@@ -158,6 +158,8 @@ pub struct KubernetesClusterConfig {
 pub struct GrafanaConfig {
     pub origin: Url,
     pub token: Secret,
+    pub webhook_secret: Option<Secret>,
+    pub event_retention_days: u8,
 }
 
 #[derive(Clone)]
@@ -238,6 +240,12 @@ impl Config {
                 grafana: GrafanaConfig {
                     origin: secure_origin("GRAFANA_URL", &required("GRAFANA_URL")?)?,
                     token: secret("GRAFANA_TOKEN")?,
+                    webhook_secret: optional_setting("GRAFANA_WEBHOOK_SECRET")?
+                        .map(webhook_secret)
+                        .transpose()?,
+                    event_retention_days: retention_days(
+                        optional_setting("EVENT_RETENTION_DAYS")?.as_deref(),
+                    )?,
                 },
                 tekton: TektonConfig {
                     forgejo_origin: secure_origin("FORGEJO_ORIGIN", &required("FORGEJO_ORIGIN")?)?,
@@ -352,6 +360,30 @@ fn optional(name: &str) -> Option<String> {
     env::var(format!("{PREFIX}{name}"))
         .ok()
         .filter(|value| !value.is_empty())
+}
+
+fn optional_setting(name: &str) -> Result<Option<String>, String> {
+    match env::var(format!("{PREFIX}{name}")) {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(format!("invalid {PREFIX}{name}")),
+    }
+}
+
+fn webhook_secret(value: String) -> Result<Secret, String> {
+    if value.len() < 32 || value.trim() != value || value.chars().any(char::is_control) {
+        return Err(format!("invalid {PREFIX}GRAFANA_WEBHOOK_SECRET"));
+    }
+    Ok(Secret(value))
+}
+
+fn retention_days(value: Option<&str>) -> Result<u8, String> {
+    let value = value.unwrap_or("7");
+    value
+        .parse::<u8>()
+        .ok()
+        .filter(|days| (1..=90).contains(days) && value.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| format!("invalid {PREFIX}EVENT_RETENTION_DAYS"))
 }
 
 fn secret(name: &str) -> Result<Secret, String> {
@@ -666,6 +698,29 @@ mod tests {
     }
 
     #[test]
+    fn event_settings_fail_closed() {
+        assert_eq!(retention_days(None).unwrap(), 7);
+        for value in ["0", "91", "+1", "7d", "", " 1"] {
+            assert!(retention_days(Some(value)).is_err());
+        }
+        for value in ["1", "90"] {
+            assert!(retention_days(Some(value)).is_ok());
+        }
+        assert!(webhook_secret("é".repeat(16)).is_ok());
+        for value in [
+            "".into(),
+            "x".repeat(31),
+            " x".repeat(32),
+            "x\nx".repeat(32),
+        ] {
+            assert_eq!(
+                webhook_secret(value).err().unwrap(),
+                "invalid HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET"
+            );
+        }
+    }
+
+    #[test]
     fn grafana_origin_requires_credential_free_https_root() {
         assert!(secure_origin("GRAFANA_URL", "https://grafana.example/").is_ok());
         for value in [
@@ -736,6 +791,8 @@ mod tests {
                 grafana: GrafanaConfig {
                     origin: Url::parse("https://grafana.example/").unwrap(),
                     token: Secret("secret".to_owned()),
+                    webhook_secret: None,
+                    event_retention_days: 7,
                 },
                 tekton: TektonConfig {
                     forgejo_origin: Url::parse("https://git.holdenitdown.net/").unwrap(),

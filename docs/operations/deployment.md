@@ -8,7 +8,7 @@ Pulumi has applied commit `798dd92` to preview. The approved recording-label and
 
 The deployed preview serves health, readiness, hosted OAuth/OIDC routes, authenticated `/mcp`, PostgreSQL-backed runtime state, and the Grafana adapter.
 
-The repository implements the OAuth and LogQL contracts with Waltr stable tag `v0.3.1`, locked to `8dd2a558be902d976d1d6ed34b389afd37fc2a08`.
+The repository implements the OAuth and MCP contracts with Waltr stable tag `v0.3.12` at `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`.
 
 The preview workflow deployed commit `798dd92` successfully.
 
@@ -70,6 +70,23 @@ Grafana rendering requires Grafana 13.1.1 and image renderer 5.7.1 deployed sepa
 Runtime logs, redirects, MCP results, image layers, rendered outputs, and health responses must not expose secret values.
 
 The non-expiring Grafana token requires explicit rotation and revocation procedures before production readiness.
+
+## Grafana Alert Webhook
+
+The receiver defaults to off. Preview accepts the Pulumi secret `grafanaWebhookSecret` and optional `eventRetentionDays` (1–90, default 7). Production rejects both keys. The application Secret supplies `HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET` and `HOMELAB_MCP_EVENT_RETENTION_DAYS`. Reserve one PostgreSQL connection per replica beyond the application pool for `LISTEN`.
+
+For an approved rollout:
+
+1. Check the [resource cutover](../architecture/mcp-interface.md) with clients.
+2. Generate a separate random secret with at least 32 bytes and no control characters or surrounding whitespace.
+3. Set the preview secret through the approved secret channel.
+4. Deploy the application with the new environment. Restart all replicas after any secret change.
+5. Check `homelab://grafana/webhook/status` for `enabled: true`.
+6. Configure the [Grafana contact point](../architecture/alert-events.md#contact-point) with the same secret.
+7. Send a test notification only with approval for that Grafana instance.
+8. Verify `lastAcceptedAt` and the corresponding event through `homelab://events`.
+
+For rollback, disable the contact point first. Remove the secret and restart all replicas. The additive tables retain history under the cleanup policy while the new runtime operates. The previous runtime does not prune those tables. Preserve the migration records and event tables across application rollback. An older SQLx migrator can reject a newer migration key. Use a rollback build that includes the migration files.
 
 ## Tekton Access
 

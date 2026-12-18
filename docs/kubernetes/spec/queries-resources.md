@@ -2,7 +2,7 @@
 
 ## Query Actions
 
-`query` exposes three live actions with the `kubernetes.` prefix. Configuration discovery uses resources:
+`query` exposes `kubernetes.pod_logs`. Other reads use [resource templates](../../architecture/mcp-interface.md). Discover namespaces under `homelab://kubernetes/clusters/{cluster}/namespaces`. The table uses backend operation labels.
 
 | Action | Contract |
 | --- | --- |
@@ -14,7 +14,7 @@
 
 `resource_list` will default its result limit to 50. It will accept at most eight exact key-value label matches. It will not accept set expressions, inequality, caller-built selector text, field selectors, or name patterns.
 
-Cluster-scoped resources reject a namespace. Both `resource_list` and `resource_get` require an exact namespace for each namespaced kind. Their generated schemas expose this requirement through disjoint namespaced and cluster-scoped kind subsets while preserving the existing JSON object fields.
+Cluster-scoped resources reject a namespace. Both `resource_list` and `resource_get` require an exact namespace for each namespaced kind. The template path supplies the cluster, scope, kind, and optional object name. Keep those fields out of `input`.
 
 The typed inputs in `src/integrations/kubernetes/actions.rs` will define the action and resource enums. Callers cannot substitute plural names, API groups, versions, or paths.
 

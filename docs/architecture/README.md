@@ -1,13 +1,14 @@
 # Architecture
 
-These documents define the system boundary and access model. The source uses Waltr stable tag `v0.3.1` at lockfile revision `8dd2a558be902d976d1d6ed34b389afd37fc2a08`.
+These documents define the system boundary and access model. The source uses Waltr stable tag `v0.3.12` at lockfile revision `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`.
 
 Preview runs commit `798dd92`. Basic runtime and discovery boundaries are verified. Authenticated rule-list evidence covers one successful alert-rule call and one failed recording-rule call. The approved Grafana normalization fixes, Tekton, and Kubernetes changes remain undeployed. Full browser OAuth, other authenticated MCP and Grafana behavior, effective Kubernetes RBAC, rendering, silence creation, and permission operation remain unverified. Production remains excluded.
 
 | Document | Covers |
 | --- | --- |
 | [Overview](overview.md) | Components, dependencies, trust boundaries, and request flow. |
-| [MCP interface](mcp-interface.md) | Resource catalogs, uniform tool/action routing, and preserved safety boundaries. |
+| [MCP interface](mcp-interface.md) | Catalogs, live snapshots, tool actions, and safety boundaries. |
+| [Grafana alert events](alert-events.md) | Webhook authentication, event history, stream and poll clients, replay, and recovery. |
 | [MCP Skills](mcp-skills.md) | Embedded task guidance, catalog integrity, domain-only actions, and authority boundaries. |
 | [Access and authentication](access-authentication.md) | Hosted MCP OAuth roles, token boundaries, scopes, and durable state. |
 | [Observability](observability.md) | Signal paths, bounded telemetry attributes, lifecycle, and data safety. |

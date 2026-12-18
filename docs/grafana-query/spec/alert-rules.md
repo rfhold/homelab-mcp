@@ -38,7 +38,7 @@ An unfiltered success has this envelope:
 }
 ```
 
-Each result is a summary containing only `uid`, `title`, `folder_uid`, `rule_group`, `condition`, `no_data_state`, `exec_err_state`, `for`, `is_paused`, `labels`, and `annotations`. Recording rules never enter the result. The list preserves upstream category order and contains at most the validated limit.
+Each summary includes `uid`, `title`, `folder_uid`, `rule_group`, `condition`, `no_data_state`, `exec_err_state`, `for`, `is_paused`, `labels`, and `annotations`. For valid UIDs, follow `resource_uri` to `homelab://grafana/alert-rules/{uid}`. The detail reader selects a unique alert rule before the list limit. Recording rules never enter the result. The list preserves upstream order and reports `truncated` when results exceed the limit.
 
 `rule_group` follows the [shared rule-summary normalization](common.md#read-results-and-errors).
 

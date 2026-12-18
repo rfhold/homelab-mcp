@@ -38,6 +38,9 @@ const MAX_SAFE_MAP_ENTRIES: usize = 64;
 const MAX_SAFE_KEY_BYTES: usize = 128;
 const MAX_SAFE_VALUE_BYTES: usize = 4096;
 const MAX_SUMMARY_BYTES: usize = 512;
+const RULES_PATH: &str = "/api/v1/provisioning/alert-rules";
+const ALERTS_PATH: &str = "/api/alertmanager/grafana/api/v2/alerts";
+const SILENCES_PATH: &str = "/api/alertmanager/grafana/api/v2/silences";
 
 #[derive(Clone, Copy)]
 enum OperationKind {
@@ -214,7 +217,7 @@ impl GrafanaClient {
         self.run(
             UpstreamRequest {
                 method: Method::GET,
-                path: "/api/v1/provisioning/alert-rules".to_owned(),
+                path: RULES_PATH.to_owned(),
                 parameters: Vec::new(),
                 body: None,
             },
@@ -231,7 +234,7 @@ impl GrafanaClient {
         self.run(
             UpstreamRequest {
                 method: Method::GET,
-                path: "/api/v1/provisioning/alert-rules".to_owned(),
+                path: RULES_PATH.to_owned(),
                 parameters: Vec::new(),
                 body: None,
             },
@@ -253,7 +256,7 @@ impl GrafanaClient {
         self.run(
             UpstreamRequest {
                 method: Method::GET,
-                path: "/api/alertmanager/grafana/api/v2/alerts".to_owned(),
+                path: ALERTS_PATH.to_owned(),
                 parameters,
                 body: None,
             },
@@ -270,7 +273,7 @@ impl GrafanaClient {
         self.run(
             UpstreamRequest {
                 method: Method::GET,
-                path: "/api/alertmanager/grafana/api/v2/silences".to_owned(),
+                path: SILENCES_PATH.to_owned(),
                 parameters: Vec::new(),
                 body: None,
             },
@@ -279,6 +282,61 @@ impl GrafanaClient {
             "grafana_alerting",
             OperationKind::Read,
             |body| normalize_silences(query.state, query.limit, body),
+        )
+        .await
+    }
+
+    pub async fn alert_rule(&self, uid: &str) -> Result<Value, Error> {
+        self.alerting_detail(RULES_PATH, "alert-rule.get", uid, |body| {
+            let rule = exact_item(&body, "uid", uid, |object| {
+                Ok(rule_kind(object)? == RuleKind::Alert)
+            })?;
+            let result = normalize_alert_rule(rule)?;
+            Ok(json!({"mode":"get","result_type":"alert_rule","result":result}))
+        })
+        .await
+    }
+
+    pub async fn alert_instance(&self, fingerprint: &str) -> Result<Value, Error> {
+        self.alerting_detail(ALERTS_PATH, "alert-instance.get", fingerprint, |body| {
+            let alert = exact_item(&body, "fingerprint", fingerprint, |_| Ok(true))?;
+            let result = normalize_alert_instance(alert)?;
+            Ok(json!({"mode":"get","result_type":"alert_instance","result":result}))
+        })
+        .await
+    }
+
+    pub async fn silence(&self, id: &str) -> Result<Value, Error> {
+        self.alerting_detail(SILENCES_PATH, "silence.get", id, |body| {
+            let silence = exact_item(&body, "id", id, |_| Ok(true))?;
+            let (_, result) = normalize_silence(silence)?;
+            Ok(json!({"mode":"get","result_type":"silence","result":result}))
+        })
+        .await
+    }
+
+    async fn alerting_detail(
+        &self,
+        path: &'static str,
+        action: &'static str,
+        identity: &str,
+        normalize: impl FnOnce(Value) -> Result<Value, Error>,
+    ) -> Result<Value, Error> {
+        if !valid_alerting_id(identity) {
+            return Err(Error::InvalidArguments);
+        }
+        self.run(
+            UpstreamRequest {
+                method: Method::GET,
+                path: path.to_owned(),
+                parameters: Vec::new(),
+                body: None,
+            },
+            action,
+            "get",
+            "grafana_alerting",
+            OperationKind::Read,
+            normalize,
         )
         .await
     }
@@ -327,13 +385,31 @@ impl GrafanaClient {
     }
 
     pub async fn list_dashboards(&self, query: &ListDashboardsQuery) -> Result<Value, Error> {
+        tokio::time::timeout(self.timeout, async {
+            let mut page = self.dashboard_page(query, query.page).await?;
+            // Changing the page size for lookahead would shift Grafana's offset.
+            if page["result"]
+                .as_array()
+                .is_some_and(|items| items.len() == usize::from(query.limit))
+                && page["truncated"] == false
+            {
+                let next = self.dashboard_page(query, query.page + 1).await?;
+                page["truncated"] = Value::Bool(next["result"].get(0).is_some());
+            }
+            Ok(page)
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+
+    async fn dashboard_page(&self, query: &ListDashboardsQuery, page: u32) -> Result<Value, Error> {
         let mut parameters = vec![("type", "dash-db".to_owned())];
         if let Some(search) = &query.query {
             parameters.push(("query", search.clone()));
         }
         parameters.extend(query.tags.iter().map(|tag| ("tag", tag.clone())));
         parameters.extend([
-            ("page", query.page.to_string()),
+            ("page", page.to_string()),
             ("limit", query.limit.to_string()),
         ]);
         self.run(
@@ -748,37 +824,72 @@ fn matcher_filter(matcher: &LabelMatcher) -> String {
     )
 }
 
+pub(crate) fn valid_alerting_id(id: &str) -> bool {
+    (1..=MAX_SAFE_KEY_BYTES).contains(&id.len())
+        && !matches!(id, "." | "..")
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn exact_item<'a>(
+    wrapper: &'a Value,
+    key: &str,
+    identity: &str,
+    include: impl Fn(&Map<String, Value>) -> Result<bool, Error>,
+) -> Result<&'a Map<String, Value>, Error> {
+    let mut found = None;
+    for item in wrapper.as_array().ok_or(Error::InvalidResponse)? {
+        let object = item.as_object().ok_or(Error::InvalidResponse)?;
+        if !include(object)? || bounded_string(object, key, MAX_SAFE_KEY_BYTES)? != identity {
+            continue;
+        }
+        if found.is_some() {
+            return Err(Error::InvalidResponse);
+        }
+        found = Some(object);
+    }
+    found.ok_or(Error::NotFound)
+}
+
 fn normalize_alert_rules(limit: u16, wrapper: Value) -> Result<Value, Error> {
     let rules = select_rules(limit, &wrapper, RuleKind::Alert)?;
+    let truncated = rules.len() > usize::from(limit);
     let result = rules
         .into_iter()
-        .map(|object| {
-            Ok(json!({
-                "uid": bounded_string(object, "uid", MAX_SAFE_KEY_BYTES)?,
-                "title": bounded_string(object, "title", MAX_SUMMARY_BYTES)?,
-                "folder_uid": bounded_string(object, "folderUID", MAX_SAFE_KEY_BYTES)?,
-                "rule_group": normalized_rule_group(object)?,
-                "condition": bounded_string(object, "condition", MAX_SAFE_KEY_BYTES)?,
-                "no_data_state": bounded_string(object, "noDataState", MAX_SAFE_KEY_BYTES)?,
-                "exec_err_state": bounded_string(object, "execErrState", MAX_SAFE_KEY_BYTES)?,
-                "for": bounded_string(object, "for", MAX_SAFE_KEY_BYTES)?,
-                "is_paused": object.get("isPaused").and_then(Value::as_bool).ok_or(Error::InvalidResponse)?,
-                "labels": safe_string_map(object.get("labels").ok_or(Error::InvalidResponse)?)?,
-                "annotations": safe_string_map(object.get("annotations").ok_or(Error::InvalidResponse)?)?,
-            }))
-        })
+        .take(usize::from(limit))
+        .map(normalize_alert_rule)
         .collect::<Result<Vec<_>, Error>>()?;
     Ok(json!({
         "mode": "list",
         "result_type": "alert_rules",
+        "truncated": truncated,
         "result": result,
+    }))
+}
+
+fn normalize_alert_rule(object: &Map<String, Value>) -> Result<Value, Error> {
+    Ok(json!({
+        "uid": bounded_string(object, "uid", MAX_SAFE_KEY_BYTES)?,
+        "title": bounded_string(object, "title", MAX_SUMMARY_BYTES)?,
+        "folder_uid": bounded_string(object, "folderUID", MAX_SAFE_KEY_BYTES)?,
+        "rule_group": normalized_rule_group(object)?,
+        "condition": bounded_string(object, "condition", MAX_SAFE_KEY_BYTES)?,
+        "no_data_state": bounded_string(object, "noDataState", MAX_SAFE_KEY_BYTES)?,
+        "exec_err_state": bounded_string(object, "execErrState", MAX_SAFE_KEY_BYTES)?,
+        "for": bounded_string(object, "for", MAX_SAFE_KEY_BYTES)?,
+        "is_paused": object.get("isPaused").and_then(Value::as_bool).ok_or(Error::InvalidResponse)?,
+        "labels": safe_string_map(object.get("labels").ok_or(Error::InvalidResponse)?)?,
+        "annotations": safe_string_map(object.get("annotations").ok_or(Error::InvalidResponse)?)?,
     }))
 }
 
 fn normalize_recording_rules(limit: u16, wrapper: Value) -> Result<Value, Error> {
     let rules = select_rules(limit, &wrapper, RuleKind::Recording)?;
+    let truncated = rules.len() > usize::from(limit);
     let result = rules
         .into_iter()
+        .take(usize::from(limit))
         .map(|object| {
             let record = object
                 .get("record")
@@ -804,6 +915,7 @@ fn normalize_recording_rules(limit: u16, wrapper: Value) -> Result<Value, Error>
     Ok(json!({
         "mode": "list",
         "result_type": "recording_rules",
+        "truncated": truncated,
         "result": result,
     }))
 }
@@ -812,6 +924,14 @@ fn normalize_recording_rules(limit: u16, wrapper: Value) -> Result<Value, Error>
 enum RuleKind {
     Alert,
     Recording,
+}
+
+fn rule_kind(object: &Map<String, Value>) -> Result<RuleKind, Error> {
+    match object.get("record") {
+        None | Some(Value::Null) => Ok(RuleKind::Alert),
+        Some(Value::Object(_)) => Ok(RuleKind::Recording),
+        Some(_) => Err(Error::InvalidResponse),
+    }
 }
 
 fn select_rules(
@@ -823,12 +943,7 @@ fn select_rules(
     let mut selected = Vec::new();
     for rule in rules {
         let object = rule.as_object().ok_or(Error::InvalidResponse)?;
-        let kind = match object.get("record") {
-            None | Some(Value::Null) => RuleKind::Alert,
-            Some(Value::Object(_)) => RuleKind::Recording,
-            Some(_) => return Err(Error::InvalidResponse),
-        };
-        if kind == selected_kind && selected.len() < usize::from(limit) {
+        if rule_kind(object)? == selected_kind && selected.len() <= usize::from(limit) {
             selected.push(object);
         }
     }
@@ -837,49 +952,54 @@ fn select_rules(
 
 fn normalize_alert_instances(limit: u16, wrapper: Value) -> Result<Value, Error> {
     let alerts = wrapper.as_array().ok_or(Error::InvalidResponse)?;
-    let result = alerts
-        .iter()
-        .enumerate()
-        .map(|(index, alert)| {
-            let object = alert.as_object().ok_or(Error::InvalidResponse)?;
-            let status = object
-                .get("status")
-                .and_then(Value::as_object)
-                .ok_or(Error::InvalidResponse)?;
-            let silenced_by = status
-                .get("silencedBy")
-                .and_then(Value::as_array)
-                .ok_or(Error::InvalidResponse)?;
-            let inhibited_by = status
-                .get("inhibitedBy")
-                .and_then(Value::as_array)
-                .ok_or(Error::InvalidResponse)?;
-            if !silenced_by.iter().all(Value::is_string)
-                || !inhibited_by.iter().all(Value::is_string)
-            {
-                return Err(Error::InvalidResponse);
-            }
-            let normalized = json!({
-                "fingerprint": bounded_string(object, "fingerprint", MAX_SAFE_KEY_BYTES)?,
-                "starts_at": normalized_timestamp(object, "startsAt")?,
-                "ends_at": normalized_timestamp(object, "endsAt")?,
-                "updated_at": normalized_timestamp(object, "updatedAt")?,
-                "state": bounded_string(status, "state", MAX_SAFE_KEY_BYTES)?,
-                "silenced": !silenced_by.is_empty(),
-                "inhibited": !inhibited_by.is_empty(),
-                "labels": safe_string_map(object.get("labels").ok_or(Error::InvalidResponse)?)?,
-                "annotations": safe_string_map(object.get("annotations").ok_or(Error::InvalidResponse)?)?,
-            });
-            Ok((index < usize::from(limit)).then_some(normalized))
-        })
-        .collect::<Result<Vec<_>, Error>>()?
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+    let mut result = Vec::new();
+    for alert in alerts {
+        let normalized =
+            normalize_alert_instance(alert.as_object().ok_or(Error::InvalidResponse)?)?;
+        if result.len() < usize::from(limit) {
+            result.push(normalized);
+        }
+    }
     Ok(json!({
         "mode": "list",
         "result_type": "alert_instances",
+        "truncated": alerts.len() > result.len(),
         "result": result,
+    }))
+}
+
+fn normalize_alert_instance(object: &Map<String, Value>) -> Result<Value, Error> {
+    let status = object
+        .get("status")
+        .and_then(Value::as_object)
+        .ok_or(Error::InvalidResponse)?;
+    let silenced_by = status
+        .get("silencedBy")
+        .and_then(Value::as_array)
+        .ok_or(Error::InvalidResponse)?;
+    let inhibited_by = status
+        .get("inhibitedBy")
+        .and_then(Value::as_array)
+        .ok_or(Error::InvalidResponse)?;
+    if silenced_by.len() > MAX_SAFE_MAP_ENTRIES
+        || !silenced_by
+            .iter()
+            .all(|id| id.as_str().is_some_and(valid_alerting_id))
+        || !inhibited_by.iter().all(Value::is_string)
+    {
+        return Err(Error::InvalidResponse);
+    }
+    Ok(json!({
+        "fingerprint": bounded_string(object, "fingerprint", MAX_SAFE_KEY_BYTES)?,
+        "starts_at": normalized_timestamp(object, "startsAt")?,
+        "ends_at": normalized_timestamp(object, "endsAt")?,
+        "updated_at": normalized_timestamp(object, "updatedAt")?,
+        "state": bounded_string(status, "state", MAX_SAFE_KEY_BYTES)?,
+        "silenced": !silenced_by.is_empty(),
+        "silenced_by": silenced_by,
+        "inhibited": !inhibited_by.is_empty(),
+        "labels": safe_string_map(object.get("labels").ok_or(Error::InvalidResponse)?)?,
+        "annotations": safe_string_map(object.get("annotations").ok_or(Error::InvalidResponse)?)?,
     }))
 }
 
@@ -890,37 +1010,48 @@ fn normalize_silences(
 ) -> Result<Value, Error> {
     let silences = wrapper.as_array().ok_or(Error::InvalidResponse)?;
     let mut result = Vec::new();
+    let mut truncated = false;
     for silence in silences {
         let object = silence.as_object().ok_or(Error::InvalidResponse)?;
-        let status = object
-            .get("status")
-            .and_then(Value::as_object)
-            .ok_or(Error::InvalidResponse)?;
-        let state = silence_state(status)?;
-        let matchers = normalize_silence_matchers(
-            object
-                .get("matchers")
-                .and_then(Value::as_array)
-                .ok_or(Error::InvalidResponse)?,
-        )?;
-        let normalized = json!({
-            "silence_id": bounded_string(object, "id", MAX_SAFE_KEY_BYTES)?,
-            "state": state.as_str(),
-            "starts_at": normalized_timestamp(object, "startsAt")?,
-            "ends_at": normalized_timestamp(object, "endsAt")?,
-            "created_by": bounded_string(object, "createdBy", MAX_SUMMARY_BYTES)?,
-            "comment": bounded_string(object, "comment", MAX_SAFE_VALUE_BYTES)?,
-            "matchers": matchers,
-        });
-        if state_filter.is_none_or(|filter| filter == state) && result.len() < usize::from(limit) {
-            result.push(normalized);
+        let (state, normalized) = normalize_silence(object)?;
+        if state_filter.is_none_or(|filter| filter == state) {
+            if result.len() < usize::from(limit) {
+                result.push(normalized);
+            } else {
+                truncated = true;
+            }
         }
     }
     Ok(json!({
         "mode": "list",
         "result_type": "silences",
+        "truncated": truncated,
         "result": result,
     }))
+}
+
+fn normalize_silence(object: &Map<String, Value>) -> Result<(SilenceState, Value), Error> {
+    let status = object
+        .get("status")
+        .and_then(Value::as_object)
+        .ok_or(Error::InvalidResponse)?;
+    let state = silence_state(status)?;
+    let matchers = normalize_silence_matchers(
+        object
+            .get("matchers")
+            .and_then(Value::as_array)
+            .ok_or(Error::InvalidResponse)?,
+    )?;
+    let normalized = json!({
+        "silence_id": bounded_string(object, "id", MAX_SAFE_KEY_BYTES)?,
+        "state": state.as_str(),
+        "starts_at": normalized_timestamp(object, "startsAt")?,
+        "ends_at": normalized_timestamp(object, "endsAt")?,
+        "created_by": bounded_string(object, "createdBy", MAX_SUMMARY_BYTES)?,
+        "comment": bounded_string(object, "comment", MAX_SAFE_VALUE_BYTES)?,
+        "matchers": matchers,
+    });
+    Ok((state, normalized))
 }
 
 fn silence_state(status: &Map<String, Value>) -> Result<SilenceState, Error> {
@@ -1019,7 +1150,7 @@ fn normalized_timestamp(object: &Map<String, Value>, key: &str) -> Result<String
         .map_err(|_| Error::InvalidResponse)
 }
 
-fn safe_string_map(value: &Value) -> Result<Map<String, Value>, Error> {
+pub(crate) fn safe_string_map(value: &Value) -> Result<Map<String, Value>, Error> {
     let object = value.as_object().ok_or(Error::InvalidResponse)?;
     if object.len() > MAX_SAFE_MAP_ENTRIES {
         return Err(Error::InvalidResponse);
@@ -1098,6 +1229,7 @@ fn normalize_dashboards(limit: u16, wrapper: Value) -> Result<Value, Error> {
     Ok(json!({
         "mode":"list",
         "result_type":"dashboards",
+        "truncated":result.len() > usize::from(limit),
         "result":result.into_iter().take(usize::from(limit)).collect::<Vec<_>>()
     }))
 }
@@ -1798,7 +1930,7 @@ mod tests {
             "fingerprint": "abc123",
             "receivers": [{"name":"internal-receiver"}],
             "startsAt": "2026-08-10T12:00:00Z",
-            "status": {"inhibitedBy":[],"silencedBy":["secret-silence-id"],"state":"suppressed"},
+            "status": {"inhibitedBy":[],"silencedBy":["silence-active"],"state":"suppressed"},
             "updatedAt": "2026-08-10T12:01:00Z",
             "generatorURL": "http://grafana.internal/alerting/1",
             "labels": {"alertname":"APIError","severity":"critical"},
@@ -1974,8 +2106,149 @@ mod tests {
             "2026-08-10T12:00:00.000000000Z"
         );
         assert!(!alerts.to_string().contains("grafana.internal"));
-        assert!(!alerts.to_string().contains("secret-silence-id"));
+        assert_eq!(
+            alerts["result"][0]["silenced_by"],
+            json!(["silence-active"])
+        );
         assert!(!alerts.to_string().contains("internal-receiver"));
+    }
+
+    #[test]
+    fn list_truncation_counts_only_matching_entries() {
+        for (limit, expected) in [(1, true), (2, false), (3, false)] {
+            let alert = &alert_instances_response()[0];
+            for list in [
+                normalize_alert_rules(limit, mixed_rules_response()),
+                normalize_recording_rules(limit, mixed_rules_response()),
+                normalize_silences(None, limit, silences_response()),
+                normalize_alert_instances(limit, json!([alert, alert])),
+            ] {
+                let list = list.unwrap();
+                assert_eq!(list["truncated"], expected);
+                assert_eq!(
+                    list["result"].as_array().unwrap().len(),
+                    usize::from(limit.min(2))
+                );
+            }
+        }
+        let filtered =
+            normalize_silences(Some(SilenceState::Active), 1, silences_response()).unwrap();
+        assert_eq!(filtered["truncated"], false);
+    }
+
+    #[test]
+    fn silence_references_are_safe_and_bounded() {
+        for ids in [
+            json!([""]),
+            json!(["../other"]),
+            json!(["https://private"]),
+            json!([false]),
+            json!(["a".repeat(MAX_SAFE_KEY_BYTES + 1)]),
+            json!(vec!["a"; MAX_SAFE_MAP_ENTRIES + 1]),
+        ] {
+            let mut body = alert_instances_response();
+            body[0]["status"]["silencedBy"] = ids;
+            assert_eq!(
+                normalize_alert_instances(1, body),
+                Err(Error::InvalidResponse)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_reads_select_exact_identities_beyond_the_list_limit() {
+        fn late_item(item: &Value, key: &str) -> Value {
+            let mut items: Vec<_> = (0..100)
+                .map(|i| json!({(key):format!("early-{i}")}))
+                .collect();
+            items.push(item.clone());
+            Value::Array(items)
+        }
+        let router = Router::new()
+            .route(
+                "/api/v1/provisioning/alert-rules",
+                get(|| async {
+                    let mut rules = late_item(&alert_rules_response()[0], "uid");
+                    rules
+                        .as_array_mut()
+                        .unwrap()
+                        .push(mixed_rules_response()[0].clone());
+                    Json(rules)
+                }),
+            )
+            .route(
+                "/api/alertmanager/grafana/api/v2/alerts",
+                get(|| async { Json(late_item(&alert_instances_response()[0], "fingerprint")) }),
+            )
+            .route(
+                "/api/alertmanager/grafana/api/v2/silences",
+                get(|| async { Json(late_item(&silences_response()[0], "id")) }),
+            );
+        let (origin, task) = serve(router).await;
+        let client = GrafanaClient::for_test(origin, TIMEOUT);
+        for (actual, result_type, list) in [
+            (
+                client.alert_rule("rule-1").await,
+                "alert_rule",
+                normalize_alert_rules(1, alert_rules_response()),
+            ),
+            (
+                client.alert_instance("abc123").await,
+                "alert_instance",
+                normalize_alert_instances(1, alert_instances_response()),
+            ),
+            (
+                client.silence("silence-active").await,
+                "silence",
+                normalize_silences(None, 1, silences_response()),
+            ),
+        ] {
+            assert_eq!(
+                actual.unwrap(),
+                json!({"mode":"get","result_type":result_type,"result":list.unwrap()["result"][0]})
+            );
+        }
+        assert_eq!(client.alert_rule("recording-1").await, Err(Error::NotFound));
+        assert_eq!(client.alert_instance("ABC123").await, Err(Error::NotFound));
+        assert_eq!(client.silence("silence").await, Err(Error::NotFound));
+        for id in ["", ".", "..", "x/y", "%2f", "a?b", &"x".repeat(129)] {
+            assert_eq!(client.alert_rule(id).await, Err(Error::InvalidArguments));
+        }
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn dashboard_truncation_probes_full_pages_without_shifting_offsets() {
+        let router = Router::new().route(
+            "/api/search",
+            get(
+                |QueryParameters(params): QueryParameters<HashMap<String, String>>| async move {
+                    assert_eq!(params["limit"], "1");
+                    assert_eq!(params["query"], "ops");
+                    match params["page"].as_str() {
+                        "2" | "3" => Json(json!([{"uid":params["page"],"title":"Ops","tags":[]}])),
+                        "4" => Json(json!([])),
+                        _ => panic!("unexpected page"),
+                    }
+                },
+            ),
+        );
+        let (origin, task) = serve(router).await;
+        let client = GrafanaClient::for_test(origin, TIMEOUT);
+        for (page, truncated) in [(2, true), (3, false)] {
+            let query = ListDashboardsInput {
+                query: Some("ops".into()),
+                tags: None,
+                page: Some(page),
+                limit: Some(1),
+            }
+            .validate()
+            .unwrap();
+            let result = client.list_dashboards(&query).await.unwrap();
+            assert_eq!(result["truncated"], truncated);
+            assert_eq!(result["result"][0]["uid"], page.to_string());
+        }
+        task.abort();
     }
 
     #[test]

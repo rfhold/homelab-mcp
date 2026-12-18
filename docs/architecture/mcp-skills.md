@@ -1,6 +1,6 @@
 # MCP Skills
 
-The authenticated server exposes four uniform tools and 46 actions, with configuration catalogs served as resources. The [MCP interface](mcp-interface.md) owns the exact routing. There are no generated `help` or `help.<namespace>` actions or compatibility aliases. `tools/list` remains the authority for exact tool input schemas and annotations. Domain inputs, semantic tool outputs, filters, images, authorization, cancellation context, and progress heartbeats remain unchanged.
+The authenticated server exposes four tools, 31 actions, and resources for catalogs, snapshots, and alert history. The [MCP interface](mcp-interface.md) owns the exact routes. Use `tools/list` for tool schemas and annotations. Use `resources/templates/list` for resource inputs and `events/list` for [alert subscriptions](alert-events.md). No generated help actions or compatibility aliases exist.
 
 ## Catalog
 

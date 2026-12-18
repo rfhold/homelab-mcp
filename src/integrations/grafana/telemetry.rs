@@ -94,9 +94,12 @@ fn metric_action(action: &'static str) -> &'static str {
         "traceql.search" => "traceql.search",
         "profile.merge" => "profile.merge",
         "alert-rule.list" => "alert-rule.list",
+        "alert-rule.get" => "alert-rule.get",
         "recording-rule.list" => "recording-rule.list",
         "alert-instance.list" => "alert-instance.list",
+        "alert-instance.get" => "alert-instance.get",
         "silence.list" => "silence.list",
+        "silence.get" => "silence.get",
         "silence.create" => "silence.create",
         "dashboard.list" => "dashboard.list",
         "dashboard.get" => "dashboard.get",
@@ -136,6 +139,7 @@ fn metric_outcome(outcome: &'static str) -> &'static str {
     match outcome {
         "success" => "success",
         "invalid_arguments" => "invalid_arguments",
+        "not_found" => "not_found",
         "capacity_exhausted" => "capacity_exhausted",
         "timeout" => "timeout",
         "unauthorized" => "unauthorized",
@@ -155,6 +159,7 @@ pub(super) fn request_outcome<T>(result: &Result<T, Error>) -> &'static str {
     match result {
         Ok(_) => "success",
         Err(Error::InvalidArguments) => "invalid_arguments",
+        Err(Error::NotFound) => "not_found",
         Err(Error::CapacityExhausted) => "capacity_exhausted",
         Err(Error::Timeout) => "timeout",
         Err(Error::Unauthorized) => "unauthorized",
@@ -183,6 +188,13 @@ mod tests {
         guard.finish("attacker-outcome");
 
         assert_eq!(metric_action("alert-rule.list"), "alert-rule.list");
+        for action in ["alert-rule.get", "alert-instance.get", "silence.get"] {
+            assert_eq!(metric_action(action), action);
+        }
+        assert_eq!(
+            metric_outcome(request_outcome::<()>(&Err(Error::NotFound))),
+            "not_found"
+        );
         assert_eq!(metric_action("recording-rule.list"), "recording-rule.list");
         assert_eq!(metric_action("alert-instance.list"), "alert-instance.list");
         assert_eq!(metric_action("silence.list"), "silence.list");
