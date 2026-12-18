@@ -2,7 +2,7 @@
 
 ## Discovery And Reads
 
-Discover 14 fixed resources with `resources/list` and 42 templates with `resources/templates/list`. Use `resources/read` for catalogs, live snapshots, and [alert history](alert-events.md). The server rejects former list, get, and run status actions. Clients must switch to the resource routes below. No aliases or generated help actions remain.
+Discover 17 fixed resources with `resources/list` and 62 templates with `resources/templates/list`. Use `resources/read` for catalogs, live snapshots, and [alert history](alert-events.md). The server rejects former list, get, and run status actions. Clients must switch to the resource routes below. No aliases or generated help actions remain.
 
 | Fixed URI | Content |
 | --- | --- |
@@ -19,6 +19,7 @@ Discover 14 fixed resources with `resources/list` and 42 templates with `resourc
 | `homelab://tekton/repositories` | Authorized PAC repository definitions. |
 | `homelab://tekton/workflows` | Workflow definitions, not runs. |
 | `homelab://machines` | Machine inventory and public host-trust status. |
+| `homelab://status/overview`, `homelab://status/alerts`, `homelab://status/alerts/history` | Fleet status, alert snapshots, and observed transition history. |
 | `homelab://deploys` | Approved deploy definitions, not execution. |
 
 Every route has a `{?input,filter}` template. Template descriptions contain JSON input schemas. Percent-encode each identity once. Keep path identities out of `input`. For example, `homelab://tekton/runs/ci%2Fbuild-42/status` selects `ci/build-42`.
@@ -47,6 +48,8 @@ Waltr clients default to 64 KiB per SSE line and 1 MiB per message. Event pages 
 
 For example, read `homelab://grafana/dashboards?input=%7B%22limit%22%3A1%7D&filter=.result` to request at most one dashboard and project its normalized result list. Resource contents echo the requested URI and use `application/json`; projections use the pinned MCP JSON-result primitive, which wraps non-object values in a `result` field. Catalog errors use JSON-RPC errors and retain the safe semantic error code, message, and retryability in their message. Skill files retain their separate `skill://` identities and exact authored Markdown bytes; see [MCP Skills](mcp-skills.md).
 
+The [cluster status](../status/README.md) and [Kubernetes workload](../kubernetes/spec/queries-resources.md) references list the additional templates. `alert.transition` reports observed status history; `grafana.alert` reports signed webhook deliveries.
+
 ## Uniform Tools
 
 `tools/list` advertises four tools and 31 actions. Every tool accepts `action`, typed action-specific `input`, and optional jq-compatible `filter`. Public action names include a domain prefix.
@@ -74,6 +77,12 @@ Waltr advertises the input alternatives under `properties.input.anyOf`. Request-
 | `destroy` | Kubernetes, Ceph, machines | `kubernetes.pod_delete`, `ceph.osd.destroy`, `ceph.osd.purge`, `machine.delete` |
 
 Create actions create actual objects. Workflow dispatch and rerun remain execution because their contract is operational acceptance, not a synchronously created inventory object. Tool filters preserve direct structured-content projection, synchronized text, images, and unchanged `isError` envelopes. Unknown tool/action combinations and invalid input shapes return JSON-RPC errors. Focused integration specifications may refer to unqualified backend operation names; the table here owns public MCP routing. Telemetry keeps its existing fixed backend labels.
+
+## Kubernetes Events
+
+`server/discover` advertises the events extension. Clients include `io.modelcontextprotocol/events` in the request's client capability extensions for `events/list` and `events/stream`.
+
+The [Kubernetes event contract](../kubernetes/spec/queries-resources.md#workload-change-events) defines the event input, payload, and replay behavior. The same OAuth grant protects tools, resources, and events.
 
 ## Safety And Ownership
 

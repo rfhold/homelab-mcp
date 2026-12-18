@@ -150,6 +150,9 @@ pub(super) fn parse(uri: &str) -> ServerResult<(&'static Resource, Value, Option
         })
         .ok_or_else(|| ServerError::resource_not_found(path))?;
     use Route::*;
+    if resource.uri.starts_with("homelab://status/") {
+        return Ok((resource, input, filter));
+    }
     match resource.route {
         Machine | Deploy | Rule | Alert | Silence | Repository | Workflow | Event | EventStatus
         | Webhook => {
@@ -168,7 +171,20 @@ pub(super) fn parse(uri: &str) -> ServerResult<(&'static Resource, Value, Option
             bind(resource.route, &mut input, key, part)?;
         }
     }
+    if matches!(resource.route, Workloads | Workload) {
+        decode::<super::super::kubernetes_events::WorkloadKind>(input["kind"].clone())?;
+    }
     Ok((resource, input, filter))
+}
+
+pub(super) fn status_identity(encoded: &str) -> ServerResult<std::borrow::Cow<'_, str>> {
+    let decoded = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .map_err(|_| invalid())?;
+    if decoded.is_empty() || decoded.contains('/') || decoded.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(decoded)
 }
 
 fn bind(route: Route, input: &mut Value, key: &str, encoded: &str) -> ServerResult<()> {

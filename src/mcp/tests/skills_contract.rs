@@ -314,8 +314,11 @@ async fn resource_discovery_and_error_routes_are_exact() {
         "homelab://events/status",
         "homelab://events/{id}",
         "homelab://grafana/webhook/status",
+        "homelab://status/overview",
+        "homelab://status/alerts",
+        "homelab://status/alerts/history",
     ];
-    let expected = routes
+    let mut expected = routes
         .iter()
         .copied()
         .filter(|uri| !uri.contains('{'))
@@ -325,33 +328,61 @@ async fn resource_discovery_and_error_routes_are_exact() {
         request("resources/list", "collections", json!({})),
     )
     .await;
-    assert_eq!(
-        listed["result"]["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|resource| resource["uri"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        expected
-    );
+    let mut catalog_uris = listed["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    catalog_uris.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(catalog_uris, expected);
     let (_, listed) = post_mcp(
         &endpoint,
         request("resources/templates/list", "templates", json!({})),
     )
     .await;
-    let expected_templates = routes
+    let mut expected_templates = routes
         .iter()
+        .filter(|uri| !uri.starts_with("homelab://status/"))
         .map(|uri| format!("{uri}{{?input,filter}}"))
         .collect::<Vec<_>>();
-    assert_eq!(
-        listed["result"]["resourceTemplates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|template| template["uriTemplate"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>(),
-        expected_templates
+    expected_templates.extend(
+        [
+            "alerts/{episode}",
+            "clusters/{cluster}/nodes",
+            "clusters/{cluster}/nodes/{node}",
+            "clusters/{cluster}/series",
+            "clusters/{cluster}/pods/{namespace}/{pod}/logs",
+            "clusters/{cluster}/activity",
+            "clusters/{cluster}/traffic",
+            "clusters/{cluster}/traffic/{id}",
+            "clusters/{cluster}/storage",
+            "clusters/{cluster}/storage/{id}",
+            "clusters/{cluster}/workloads/{kind}",
+            "clusters/{cluster}/objects/{kind}/{namespace}/{name}",
+            "clusters/{cluster}/objects/pod/{namespace}/{pod}/relations",
+            "clusters/{cluster}/search",
+            "overview",
+            "alerts",
+            "alerts/history",
+        ]
+        .map(|path| format!("homelab://status/{path}{{?input,filter}}")),
     );
+    expected_templates.extend([
+        "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}{?input,filter}".to_owned(),
+        "homelab://kubernetes/clusters/{cluster}/workloads/{kind}{?input,filter}".to_owned(),
+        "homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}{?input,filter}".to_owned(),
+    ]);
+    let mut template_uris = listed["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|template| template["uriTemplate"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    template_uris.sort_unstable();
+    expected_templates.sort_unstable();
+    assert_eq!(template_uris, expected_templates);
     for uri in [
         "homelab://unknown",
         "homelab://machines?input=[]",
@@ -363,6 +394,12 @@ async fn resource_discovery_and_error_routes_are_exact() {
         "homelab://grafana/dashboards/x%2Fy",
         "homelab://grafana/dashboards/dash-1?input=%7B%22uid%22%3A%22dash-1%22%7D",
         "homelab://kubernetes/capabilities/test?input=%7B%22cluster%22%3A%22test%22%7D",
+        "homelab://kubernetes/clusters/test/namespaces/team/workloads/secret",
+        "homelab://kubernetes/clusters/test/workloads/secret",
+        "homelab://kubernetes/clusters/test/workloads/pod?input=%7B%22namespace%22%3A%22team%22%7D",
+        "homelab://kubernetes/clusters/test/workloads/pod?input=%7B%22limit%22%3A501%7D",
+        "homelab://kubernetes/clusters/test/namespaces/team/workloads/pod?input=%7B%22namespace%22%3A%22other%22%7D",
+        "homelab://kubernetes/clusters/test/namespaces/team/workloads/pod/object?input=%7B%22limit%22%3A1%7D",
     ] {
         let (_, response) = post_mcp(
             &endpoint,
@@ -404,8 +441,13 @@ async fn collection_links_are_projectable_and_readable() {
         std::process::id()
     ));
     fs::write(&path, r#"#!/bin/sh
-for argument in "$@"; do
+    for argument in "$@"; do
     case "$argument" in
+        --raw=/api/v1/namespaces\?*) printf '%s' '{"metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"demo"}}]}' ; exit 0 ;;
+        --raw=/api/v1/namespaces/demo/pods\?*) printf '%s' '{"metadata":{"resourceVersion":"2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=100) printf '%s' '{"metadata":{"continue":"page2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=100\&continue=page2) printf '%s' '{"metadata":{},"items":[{"metadata":{"name":"prod-pod","namespace":"prod","uid":"prod-id"}}]}' ; exit 0 ;;
+        --raw=/api/v1/namespaces/demo/pods/demo-pod) printf '%s' '{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}' ; exit 0 ;;
         --raw=/api/*) version=${argument#--raw=/api/} ;;
         --raw=/apis/*) version=${argument#--raw=/apis/} ;;
         *) continue ;;
@@ -507,6 +549,45 @@ exit 1
                     .is_empty()
             );
         }
+    }
+    for (uri, pointer, expected) in [
+        (
+            "homelab://kubernetes/clusters/test/namespaces",
+            "/result/items/0/name",
+            "demo",
+        ),
+        (
+            "homelab://kubernetes/clusters/test/workloads/pod",
+            "/result/items/1/namespace",
+            "prod",
+        ),
+        (
+            "homelab://kubernetes/clusters/test/namespaces/demo/workloads/pod",
+            "/result/items/0/name",
+            "demo-pod",
+        ),
+        (
+            "homelab://kubernetes/clusters/test/namespaces/demo/workloads/pod/demo-pod",
+            "/result/uid",
+            "pod-id",
+        ),
+    ] {
+        let (_, response) = post_mcp(
+            &endpoint,
+            request("resources/read", "snapshot", json!({"uri":uri})),
+        )
+        .await;
+        let output: Value = serde_json::from_str(
+            response["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected resource content: {response}")),
+        )
+        .unwrap();
+        assert_eq!(
+            output.pointer(pointer).and_then(Value::as_str),
+            Some(expected),
+            "{output}"
+        );
     }
     upstream.abort();
     server.abort();
@@ -625,4 +706,184 @@ async fn skills_and_catalog_reads_share_global_scope_and_origin_protection() {
     }
     upstream.abort();
     server.abort();
+}
+
+#[tokio::test]
+async fn authenticated_event_stream_delivers_workload_changes_and_rejects_foreign_cursor() {
+    use crate::integrations::kubernetes::{KubernetesCatalog, KubernetesConfig};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    async fn frame(response: &mut reqwest::Response, buffer: &mut String, method: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                while let Some(end) = buffer.find("\n\n") {
+                    let event: String = buffer.drain(..end + 2).collect();
+                    for data in event.lines().filter_map(|line| line.strip_prefix("data: ")) {
+                        let message: Value = serde_json::from_str(data).unwrap();
+                        if message["method"] == method {
+                            return message["params"].clone();
+                        }
+                        assert!(message.get("error").is_none(), "{message}");
+                    }
+                }
+                let bytes = response.chunk().await.unwrap().expect("SSE closed");
+                buffer.push_str(std::str::from_utf8(&bytes).unwrap());
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no {method} frame: {buffer}"))
+    }
+
+    let folder = std::env::temp_dir().join(format!("homelab-mcp-events-{}", Uuid::new_v4()));
+    fs::create_dir(&folder).unwrap();
+    let executable = folder.join("kubectl");
+    let emit = folder.join("emit");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+for argument in "$@"; do
+    case "$argument" in
+        --raw=/api/v1/pods\?watch=true*|--raw=/api/v1/namespaces/demo/pods\?watch=true*)
+            printf '%s\n' '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"1"}}}'
+            while [ ! -f '@EMIT@' ]; do /bin/sleep 0.02; done
+            printf '%s\n' '{"type":"MODIFIED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id","resourceVersion":"2"}}}'
+            exec /bin/sleep 10
+            ;;
+        --raw=*limit=1) printf '%s' '{"metadata":{"resourceVersion":"1"}}'; exit 0 ;;
+    esac
+done
+exit 1
+"#
+        .replace("@EMIT@", emit.to_str().unwrap()),
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = KubernetesConfig::new(
+        executable,
+        folder.join("kubeconfig"),
+        folder.join("cache"),
+        "test-context".into(),
+        "test".into(),
+    );
+    let (mut handler, _, upstream) = test_handler().await;
+    Arc::get_mut(&mut Arc::get_mut(&mut handler).unwrap().services)
+        .unwrap()
+        .kubernetes = KubernetesCatalog::new(vec![config]).unwrap();
+    let metadata = McpProtectedResourceMetadata::new(
+        "http://127.0.0.1/mcp",
+        ["https://auth.example.test/oauth"],
+    );
+    let authorization = StreamableHttpAuthorization::hosted(metadata, |token, _| {
+        Box::pin(async move {
+            McpHostedTokenValidation::Authorized(McpTokenAuthorization {
+                principal_id: McpPrincipalId::new(token.0).unwrap(),
+                expires_at: None,
+                revocation: None,
+            })
+        })
+    })
+    .unwrap();
+    let (origin, server) = serve(streamable_http_router_with_options(
+        handler,
+        StreamableHttpOptions::default().with_authorization(authorization),
+    ))
+    .await;
+    let client = Client::new();
+    let post = |principal: &str, method: &str, params: Value| {
+        let mut call = client
+            .post(format!("{origin}/mcp"))
+            .header("accept", "application/json, text/event-stream")
+            .header("content-type", "application/json")
+            .header("mcp-protocol-version", MCP_PROTOCOL_VERSION)
+            .header("mcp-method", method)
+            .bearer_auth(principal);
+        if let Some(name) = params["name"].as_str() {
+            call = call.header("mcp-name", name);
+        }
+        call.json(&request(method, "test-event", params))
+    };
+    let client_meta = json!({"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/events":{}}}});
+    let definition = post("owner", "events/list", json!({"_meta":client_meta}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let definition: Value = serde_json::from_str(
+        definition
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap_or(&definition),
+    )
+    .unwrap();
+    assert_eq!(
+        definition["result"]["events"][0]["name"],
+        "kubernetes.resource.changed"
+    );
+    let mut params = json!({
+        "_meta":client_meta,
+        "name":"kubernetes.resource.changed",
+        "arguments":{"cluster":"test","namespace":"*","kinds":["pod"]}
+    });
+    let mut response = post("owner", "events/stream", params.clone())
+        .send()
+        .await
+        .unwrap();
+    let mut buffer = String::new();
+    let active = frame(&mut response, &mut buffer, "notifications/events/active").await;
+    assert_eq!(active["truncated"], false);
+    fs::write(emit, []).unwrap();
+    let event = frame(&mut response, &mut buffer, "notifications/events/event").await;
+    assert_eq!(
+        event["data"],
+        json!({
+            "operation":"modified", "kind":"pod", "namespace":"demo", "name":"demo-pod", "uid":"pod-id",
+        })
+    );
+    assert_eq!(event["cursor"], event["eventId"]);
+    params["cursor"] = active["cursor"].clone();
+    let mut replay = post("owner", "events/stream", params.clone())
+        .send()
+        .await
+        .unwrap();
+    let mut buffer = String::new();
+    assert_eq!(
+        frame(&mut replay, &mut buffer, "notifications/events/active").await["truncated"],
+        false
+    );
+    assert_eq!(
+        frame(&mut replay, &mut buffer, "notifications/events/event").await["eventId"],
+        event["eventId"]
+    );
+    let mut foreign = post("other", "events/stream", params.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        frame(
+            &mut foreign,
+            &mut String::new(),
+            "notifications/events/active"
+        )
+        .await["truncated"],
+        true
+    );
+    params["arguments"]["namespace"] = json!("demo");
+    let mut exact = post("owner", "events/stream", params).send().await.unwrap();
+    assert_eq!(
+        frame(
+            &mut exact,
+            &mut String::new(),
+            "notifications/events/active"
+        )
+        .await["truncated"],
+        true
+    );
+    server.abort();
+    upstream.abort();
+    fs::remove_dir_all(folder).unwrap();
 }

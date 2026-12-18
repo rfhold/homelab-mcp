@@ -23,6 +23,14 @@ cargo +1.96.0 clippy --locked --all-targets --all-features -- -D warnings
 cargo +1.96.0 test --locked --all-features
 ```
 
+Run the alert journal migration, lease and restart check against a new,
+disposable PostgreSQL database. Set `HOMELAB_M7_TEST_DATABASE_URL` to that
+database, then run:
+
+```bash
+cargo +1.96.0 test --locked --all-features postgres_lease_transitions_restart_and_retention -- --ignored
+```
+
 Historical coordinator evidence records 111 passing standard tests for Kuri `mcp` with all features at `8193f120e5581ae0c46eaf9e1ce69a10a7b0b875`. That evidence also records passes for both normally ignored Docker-backed PostgreSQL tests under explicit invocation.
 
 Historical Docker runtime and Tekton image-build evidence covers the earlier reviewed Kuri Git pin, not the Waltr source. Rust tests run directly through Cargo rather than through a Docker target or a dedicated Tekton test task.
@@ -110,7 +118,7 @@ Focused incremental SSE tests cover string and integer progress-token correlatio
 
 ## MCP Skills Contract Coverage
 
-The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage of five packages, ten manifest files, frontmatter, digests, sizes, errors, OAuth, and Origin checks. Assert four tools, 31 actions, 14 fixed resources, and 42 templates. Reject retired actions. Check links, annotations, filters, errors, images, progress, and the Docker build's `src` copy.
+The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage of five packages, ten manifest files, frontmatter, digests, sizes, errors, OAuth, and Origin checks. Assert four tools, 31 actions, 17 fixed resources, and 62 templates. Reject retired actions. Check links, annotations, filters, errors, images, progress, and the Docker build's `src` copy.
 
 ## Alert Events
 

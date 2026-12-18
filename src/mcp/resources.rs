@@ -53,7 +53,34 @@ macro_rules! registry {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClusterSnapshotInput {
+    #[schemars(range(min = 1, max = 500))]
+    limit: Option<u16>,
+}
+
 registry! {
+    FleetStatus, "status/overview", "Fleet status and source freshness", "Fleet status and source freshness.", Empty;
+    CurrentAlerts, "status/alerts", "Current Grafana alert instances", "Current Grafana alert instances.", Empty;
+    ObservedAlerts, "status/alerts/history", "Observed alert history and coverage gaps", "Observed alert history and coverage gaps.", crate::status::AlertHistoryInput;
+    AlertEpisode, "status/alerts/{episode}", "Exact alert episode", "Exact alert episode.", Empty;
+    ClusterNodes, "status/clusters/{cluster}/nodes", "Node metric summaries", "Node metric summaries.", Empty;
+    ClusterNode, "status/clusters/{cluster}/nodes/{node}", "Exact node status", "Exact node status.", Empty;
+    ClusterSeries, "status/clusters/{cluster}/series", "Bounded history for a fixed metric bundle", "Bounded history for a fixed metric bundle.", crate::status::SeriesInput;
+    PodLogTail, "status/clusters/{cluster}/pods/{namespace}/{pod}/logs", "Exact Pod UID and container log tail", "Exact Pod UID and container log tail.", crate::status::LogInput;
+    ClusterActivity, "status/clusters/{cluster}/activity", "Bounded Kubernetes warning and rollout activity", "Bounded Kubernetes warning and rollout activity.", crate::status::ActivityInput;
+    ClusterTraffic, "status/clusters/{cluster}/traffic", "Ingress, Gateway and Service topology", "Ingress, Gateway and Service topology.", Empty;
+    TrafficItem, "status/clusters/{cluster}/traffic/{id}", "Exact traffic topology item", "Exact traffic topology item.", Empty;
+    ClusterStorage, "status/clusters/{cluster}/storage", "Claims, filesystems and Ceph status", "Claims, filesystems and Ceph status.", Empty;
+    StorageItem, "status/clusters/{cluster}/storage/{id}", "Exact storage topology item", "Exact storage topology item.", Empty;
+    StatusWorkloads, "status/clusters/{cluster}/workloads/{kind}", "Paginated live workload inventory", "Paginated live workload inventory.", crate::status::InventoryPageInput;
+    StatusObject, "status/clusters/{cluster}/objects/{kind}/{namespace}/{name}", "Exact workload and owner chain", "Exact workload and owner chain.", crate::status::InventoryObjectInput;
+    PodRelations, "status/clusters/{cluster}/objects/pod/{namespace}/{pod}/relations", "Verified Pod service and claim references", "Verified Pod service and claim references.", crate::status::InventoryObjectInput;
+    ClusterSearch, "status/clusters/{cluster}/search", "Paginated cluster workload search", "Paginated cluster workload search.", crate::status::InventoryPageInput;
+    ClusterWorkloads, "kubernetes/clusters/{cluster}/workloads/{kind}", "Kubernetes workloads across namespaces", "Bounded cluster-wide workload snapshot.", ClusterSnapshotInput;
+    Workloads, "kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}", "Kubernetes workloads", "Bounded workload snapshot.", ResourceListInput => kubernetes_resources;
+    Workload, "kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}", "Kubernetes workload", "One normalized workload or Pod.", ResourceGetInput => kubernetes_resource;
     Clusters, "kubernetes/clusters", "Kubernetes clusters", "Configured clusters.", ClusterListInput => kubernetes_clusters;
     Capabilities, "kubernetes/capabilities/{cluster}", "Kubernetes capabilities", "Supported kinds for a configured cluster.", CapabilityListInput => kubernetes_capabilities;
     Namespaces, "kubernetes/clusters/{cluster}/namespaces", "Kubernetes namespaces", "Namespaces in a configured cluster.", ResourceListInput => kubernetes_resources;
@@ -114,21 +141,47 @@ impl ServerHandler for ResourceHandler {
             .events()
     }
     fn instructions(&self) -> Option<String> {
-        Some("Discover catalogs and snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter. Follow resource_uri links. Discover and stream changes with events/list and events/stream, or poll homelab://events. Use query for signals, renders, logs, run waits, Ceph metrics and safety checks. Mutations use create, execute or destroy.".into())
+        Some("Discover catalogs and snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter. Follow resource_uri links. Discover and stream Grafana, Kubernetes and status changes with events/list and events/stream. Poll Grafana webhook history at homelab://events. Use query for signals, renders, logs, run waits, Ceph metrics and safety checks. Mutations use create, execute or destroy.".into())
     }
     fn list_events(
         &self,
         cursor: Option<String>,
         _: ServerContext,
     ) -> BoxFuture<ServerResult<mcp::McpEventList>> {
-        Box::pin(async move { crate::events::list(cursor) })
+        Box::pin(async move {
+            let mut list = super::kubernetes_events::list(cursor)?;
+            list.events.extend(super::status_events::definitions());
+            list.events.extend(crate::events::list(None)?.events);
+            Ok(list)
+        })
     }
     fn stream_events(
         &self,
         request: mcp::McpEventStreamRequest,
         context: ServerContext,
     ) -> BoxFuture<ServerResult<()>> {
-        self.0.services.events.clone().stream(request, context)
+        if request.name == "grafana.alert" {
+            return self.0.services.events.clone().stream(request, context);
+        }
+        if request.name == super::status_events::NAME {
+            return Box::pin(super::status_events::stream(
+                self.0.clone(),
+                request,
+                context,
+            ));
+        }
+        if request.name == super::status_events::ALERT {
+            return Box::pin(super::status_events::alert_stream(
+                self.0.clone(),
+                request,
+                context,
+            ));
+        }
+        Box::pin(super::kubernetes_events::stream(
+            self.0.clone(),
+            request,
+            context,
+        ))
     }
     fn list_tools(
         &self,
@@ -191,7 +244,29 @@ impl ServerHandler for ResourceHandler {
                 return Ok(result);
             }
             let (resource, input, filter) = uri::parse(&uri)?;
-            let value = resource.read(&handler, input, context).await?;
+            let value = if resource.uri.starts_with("homelab://status/") {
+                let principal = context
+                    .authorization()
+                    .map(|auth| auth.principal_id.as_str())
+                    .ok_or_else(|| {
+                        ServerError::invalid_params("authenticated status read required")
+                    })?;
+                let path = uri.split('?').next().unwrap_or_default();
+                let parts = path
+                    .strip_prefix("homelab://status/")
+                    .unwrap_or_default()
+                    .split('/')
+                    .map(uri::status_identity)
+                    .collect::<ServerResult<Vec<_>>>()?;
+                let parts: Vec<_> = parts.iter().map(|part| part.as_ref()).collect();
+                tokio::select! {
+                    () = context.cancelled() => return Err(ServerError::internal("status read cancelled")),
+                    result = crate::status::read(&handler.services, &parts, input, principal) =>
+                        json!({"result":result.map_err(ServerError::invalid_params)?}),
+                }
+            } else {
+                resource.read(&handler, input, context).await?
+            };
             let projected = mcp::progressive::tool_result(value, filter.as_deref())?;
             mcp::progressive::action_resource_result(uri, projected)
         })
@@ -211,6 +286,9 @@ fn decode<T: DeserializeOwned>(input: Value) -> ServerResult<T> {
 
 fn unpack(mut result: McpToolResult) -> ServerResult<Value> {
     if result.raw["isError"] == true {
+        if result.raw["structuredContent"]["error"]["code"] == "capacity_exhausted" {
+            return Err(ServerError::internal("request capacity exhausted"));
+        }
         return Err(ServerError::invalid_params(
             result.raw["structuredContent"].to_string(),
         ));
@@ -226,7 +304,7 @@ impl Resource {
     async fn detail(
         &self,
         handler: &HomelabMcp,
-        input: Value,
+        mut input: Value,
         context: ServerContext,
     ) -> ServerResult<Value> {
         use Route::*;
@@ -235,6 +313,26 @@ impl Resource {
         let field = |key: &str| input[key].as_str().expect("bound identity");
         let missing = || ServerError::resource_not_found(self.uri);
         let mut value = match self.route {
+            ClusterWorkloads => {
+                let kind: super::kubernetes_events::WorkloadKind = decode(input["kind"].clone())?;
+                let cluster = field("cluster").to_owned();
+                let fields = input.as_object_mut().expect("bound input object");
+                fields.remove("kind");
+                fields.remove("cluster");
+                let ClusterSnapshotInput { limit } = decode(input.clone())?;
+                let query =
+                    crate::integrations::kubernetes::actions::ResourceQuery::cluster_workloads(
+                        cluster.clone(),
+                        kind.into(),
+                        limit,
+                    );
+                input["cluster"] = json!(cluster);
+                unpack(
+                    handler
+                        .dispatch_kubernetes_query(query, "resource", context.cancelled())
+                        .await?,
+                )?
+            }
             Events | Event | EventStatus | Webhook => {
                 return services.events.read(self.uri, input).await;
             }

@@ -79,7 +79,8 @@ fn enrich(route: Route, input: &Value, item: &mut Value) {
                 }
             }
         }
-        ClusterObjects | Objects | Namespaces | ClusterObject | Object => {
+        ClusterWorkloads | Workloads | Workload | ClusterObjects | Objects | Namespaces
+        | ClusterObject | Object => {
             if let (Some(kind), Some(name)) = (item["kind"].as_str(), item["name"].as_str()) {
                 let link = match item["namespace"].as_str() {
                     Some(ns) => Object.link(&[cluster, ns, kind, name]),
@@ -145,7 +146,7 @@ pub(super) fn snapshot(route: Route, input: &Value, value: &mut Value) -> Server
     let path = match route {
         Clusters => "/result/clusters",
         Capabilities => "/result/capabilities",
-        ClusterObjects | Objects | Namespaces => "/result/items",
+        ClusterWorkloads | Workloads | ClusterObjects | Objects | Namespaces => "/result/items",
         Ceph | Osds | Devices | Dashboards | Rules | Recordings | Alerts | Silences
         | Repositories | Workflows | RepositoryWorkflows | Runs | Tasks => "/result",
         Health => "/checks",

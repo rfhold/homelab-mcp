@@ -57,9 +57,12 @@ async fn discovery_requires_opt_in_and_reports_schemas() {
         .list_events(None, Default::default())
         .await
         .unwrap();
-    assert_eq!(definitions.events.len(), 1);
-    let event = &definitions.events[0];
-    assert_eq!(event.name, "grafana.alert");
+    assert_eq!(definitions.events.len(), 4);
+    let event = definitions
+        .events
+        .iter()
+        .find(|event| event.name == "grafana.alert")
+        .unwrap();
     assert_eq!(
         event.input_schema.as_ref().unwrap()["properties"]["labels"]["type"],
         "object"
@@ -80,7 +83,7 @@ async fn discovery_requires_opt_in_and_reports_schemas() {
             .await
             .unwrap()
             .len(),
-        14
+        17
     );
     assert_eq!(
         plain
@@ -88,7 +91,7 @@ async fn discovery_requires_opt_in_and_reports_schemas() {
             .await
             .unwrap()
             .len(),
-        42
+        62
     );
     plain.shutdown().await.unwrap();
     server.abort();

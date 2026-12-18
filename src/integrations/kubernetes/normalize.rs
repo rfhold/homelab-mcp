@@ -36,6 +36,8 @@ pub struct Resource {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uid: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owner_references: Vec<OwnerReference>,
     pub created_at: Option<String>,
     pub status: Option<String>,
     pub details: BTreeMap<String, String>,
@@ -43,6 +45,13 @@ pub struct Resource {
     pub conditions: Vec<Condition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_statuses: Option<ContainerStatuses>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct OwnerReference {
+    pub kind: ResourceKind,
+    pub name: String,
+    pub uid: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, JsonSchema, PartialEq, Eq)]
@@ -174,19 +183,30 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
     };
     let conditions = normalize_conditions(value);
     let status = status_for(kind, value);
-    let uid = if kind == ResourceKind::Pod {
-        Some(
-            token_text(metadata.get("uid"), 128)
-                .ok_or(Error::InvalidResponse)?
-                .to_owned(),
-        )
+    let explorer_kind = ResourceKind::EXPLORER_KINDS.contains(&kind);
+    let uid = explorer_kind
+        .then(|| normalized_uid(metadata).map(str::to_owned))
+        .flatten();
+    if kind == ResourceKind::Pod && uid.is_none() {
+        return Err(Error::InvalidResponse);
+    }
+    let owner_references = if explorer_kind {
+        normalize_owner_references(metadata)
     } else {
-        None
+        Vec::new()
     };
     let container_statuses =
         (kind == ResourceKind::Pod).then(|| normalize_container_statuses(value));
     let mut details = BTreeMap::new();
     let mut details_truncated = false;
+    if explorer_kind && kind != ResourceKind::Pod {
+        add_number(&mut details, "generation", metadata.get("generation"));
+        add_number(
+            &mut details,
+            "observed_generation",
+            value.pointer("/status/observedGeneration"),
+        );
+    }
     match kind {
         ResourceKind::Deployment | ResourceKind::StatefulSet | ResourceKind::ReplicaSet => {
             add_number(
@@ -204,6 +224,11 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
                 "available_replicas",
                 value.pointer("/status/availableReplicas"),
             );
+            add_number(
+                &mut details,
+                "updated_replicas",
+                value.pointer("/status/updatedReplicas"),
+            );
         }
         ResourceKind::DaemonSet => {
             add_number(
@@ -215,6 +240,11 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
                 &mut details,
                 "ready_nodes",
                 value.pointer("/status/numberReady"),
+            );
+            add_number(
+                &mut details,
+                "updated_nodes",
+                value.pointer("/status/updatedNumberScheduled"),
             );
         }
         ResourceKind::Job => {
@@ -242,6 +272,33 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
             );
         }
         ResourceKind::Pod => {
+            let containers = value
+                .pointer("/spec/containers")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            details_truncated |= containers.len() > 16;
+            for container in containers.iter().take(16) {
+                let Some(name) = container
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| valid_namespace(name))
+                else {
+                    continue;
+                };
+                for (path, label) in [
+                    ("/resources/requests/cpu", "cpu_request"),
+                    ("/resources/limits/cpu", "cpu_limit"),
+                    ("/resources/requests/memory", "memory_request"),
+                    ("/resources/limits/memory", "memory_limit"),
+                ] {
+                    add_quantity(
+                        &mut details,
+                        &format!("{name}_{label}"),
+                        container.pointer(path),
+                    );
+                }
+            }
             add_token(&mut details, "node", value.pointer("/spec/nodeName"), 253);
             add_token(&mut details, "pod_ip", value.pointer("/status/podIP"), 64);
             add_number(
@@ -359,6 +416,24 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
             );
         }
         ResourceKind::HorizontalPodAutoscaler => {
+            add_token(
+                &mut details,
+                "target_kind",
+                value.pointer("/spec/scaleTargetRef/kind"),
+                64,
+            );
+            add_token(
+                &mut details,
+                "target_name",
+                value.pointer("/spec/scaleTargetRef/name"),
+                253,
+            );
+            add_token(
+                &mut details,
+                "target_api_version",
+                value.pointer("/spec/scaleTargetRef/apiVersion"),
+                64,
+            );
             add_number(
                 &mut details,
                 "current_replicas",
@@ -419,6 +494,7 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
         namespace,
         name,
         uid,
+        owner_references,
         created_at: token_text(metadata.get("creationTimestamp"), 64).map(str::to_owned),
         status,
         details,
@@ -426,6 +502,44 @@ pub(crate) fn resource(kind: ResourceKind, value: &Value) -> Result<Resource, Er
         conditions,
         container_statuses,
     })
+}
+
+pub(super) fn normalized_uid(metadata: &Value) -> Option<&str> {
+    token_text(metadata.get("uid"), 128)
+}
+
+fn normalize_owner_references(metadata: &Value) -> Vec<OwnerReference> {
+    const MAX_INSPECTED_REFERENCES: usize = 32;
+    const MAX_OWNER_REFERENCES: usize = 4;
+    metadata
+        .get("ownerReferences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_INSPECTED_REFERENCES)
+        .filter_map(|reference| {
+            if reference.get("controller").and_then(Value::as_bool) != Some(true) {
+                return None;
+            }
+            let wire_kind = reference.get("kind")?.as_str()?;
+            let api_version = reference.get("apiVersion")?.as_str()?;
+            let kind = ResourceKind::EXPLORER_KINDS.into_iter().find(|kind| {
+                *kind != ResourceKind::Pod
+                    && kind.explorer_wire_kind() == Some(wire_kind)
+                    && kind.mapping().1 == api_version
+            })?;
+            let name = reference
+                .get("name")?
+                .as_str()
+                .filter(|name| valid_object_name(name))?;
+            Some(OwnerReference {
+                kind,
+                name: name.to_owned(),
+                uid: normalized_uid(reference)?.to_owned(),
+            })
+        })
+        .take(MAX_OWNER_REFERENCES)
+        .collect()
 }
 
 fn normalize_container_statuses(value: &Value) -> ContainerStatuses {
@@ -757,6 +871,39 @@ mod tests {
         assert!(!encoded.contains("SENTINEL"));
         assert!(!encoded.contains("labels"));
         assert!(!encoded.contains("annotations"));
+    }
+
+    #[test]
+    fn explorer_resources_publish_only_bounded_controller_identities() {
+        let result = resource(
+            ResourceKind::ReplicaSet,
+            &json!({
+                "metadata": {
+                    "name": "replicas", "namespace": "ns", "uid": "rs-uid",
+                    "ownerReferences": [
+                        {"apiVersion":"apps/v1","kind":"Deployment","name":"deploy","uid":"deploy-uid","controller":true,"blockOwnerDeletion":true},
+                        {"apiVersion":"apps/v1","kind":"StatefulSet","name":"not-controller","uid":"skip","controller":false},
+                        {"apiVersion":"custom/v1","kind":"Deployment","name":"wrong-group","uid":"skip","controller":true},
+                        {"apiVersion":"v1","kind":"Secret","name":"unreviewed","uid":"skip","controller":true},
+                        {"apiVersion":"batch/v1","kind":"Job","name":"invalid-uid","uid":"bad uid","controller":true}
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        let encoded = serde_json::to_value(&result).unwrap();
+        assert_eq!(encoded["uid"], "rs-uid");
+        assert_eq!(
+            encoded["owner_references"],
+            json!([{"kind":"deployment","name":"deploy","uid":"deploy-uid"}])
+        );
+        let bounded = normalize_owner_references(&json!({
+            "ownerReferences": vec![
+                json!({"apiVersion":"batch/v1","kind":"CronJob","name":"controller","uid":"owner","controller":true});
+                50
+            ]
+        }));
+        assert_eq!(bounded.len(), 4);
     }
 
     #[test]

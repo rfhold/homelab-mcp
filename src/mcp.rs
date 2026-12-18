@@ -16,8 +16,10 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+mod kubernetes_events;
 mod resources;
 mod skills;
+mod status_events;
 mod tools;
 
 fn streamable_http_router_with_options(
@@ -1778,9 +1780,11 @@ mod tests {
         let mut body = json!({
             "jsonrpc":"2.0", "id":id, "method":method, "params":params
         });
+        let capabilities =
+            body["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"].take();
         body["params"]["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities.as_object().cloned().unwrap_or_default(),
             "io.modelcontextprotocol/clientInfo": {"name":"homelab-tests","version":"1"}
         });
         body
@@ -2652,7 +2656,7 @@ mod tests {
         let (_, listed) =
             post_mcp(&endpoint, request("resources/list", "resources", json!({}))).await;
         let catalogs = listed["result"]["resources"].as_array().unwrap();
-        assert_eq!(catalogs.len(), 14);
+        assert_eq!(catalogs.len(), 17);
         for uri in [
             "homelab://kubernetes/clusters",
             "homelab://ceph/clusters",
@@ -2673,7 +2677,7 @@ mod tests {
         )
         .await;
         let templates = templates["result"]["resourceTemplates"].as_array().unwrap();
-        assert_eq!(templates.len(), 42);
+        assert_eq!(templates.len(), 62);
         assert!(templates.iter().all(|template| {
             template["description"]
                 .as_str()
@@ -2955,6 +2959,8 @@ mod tests {
                 ceph: crate::integrations::ceph::CephCatalog::disabled_for_test(),
                 inventory: Arc::new(crate::services::InertInventory),
                 deploys: Arc::new(crate::services::InertDeploys),
+                status: Arc::default(),
+                alert_journal: None,
             }),
             catalog: Arc::new(skills::catalog().unwrap()),
             progress_heartbeat_interval: PROGRESS_HEARTBEAT_INTERVAL,

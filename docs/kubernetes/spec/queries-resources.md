@@ -41,6 +41,37 @@ The public typed names will disambiguate collisions. CloudNativePG Cluster will 
 
 The approved API versions and resource paths will remain fixed in `ResourceKind::mapping` under `src/integrations/kubernetes/actions.rs`. Capability discovery will report unsupported APIs without expanding the catalog.
 
+## Explorer Snapshot Resources
+
+| URI template | Content |
+| --- | --- |
+| `homelab://kubernetes/clusters/{cluster}/namespaces{?input,filter}` | Bounded namespace list. |
+| `homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}{?input,filter}` | Bounded list for one workload kind. |
+| `homelab://kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}{?input,filter}` | One exact object. |
+
+The workload kinds are `deployment`, `replica_set`, `stateful_set`, `daemon_set`, `job`, `cron_job`, and `pod`. List `input` accepts `limit` and exact `labels`. Detail reads accept no input fields. Each uses the same normalization and bounds as the equivalent query. Workload details include UIDs and allowlisted controller owner references when present.
+
+List snapshots expose truncation through `result.metadata.truncated`. Clients must show that a truncated result is partial. Exact label filters narrow a list without changing its resource kind or namespace.
+
+## Workload Change Events
+
+The [cluster status resources](../../status/README.md) use their own bounded
+inventory with pagination and current owner chains. They use the same
+approved workload kinds and read permissions. Status Pod log reads use the
+existing exact UID and container checks, byte limits and redaction.
+
+`homelab://kubernetes/clusters/{cluster}/workloads/{kind}` reads a normalized snapshot for one workload kind across all namespaces through the native Kubernetes collection API. It accepts a `limit` from 1 to 500 and defaults to 500. It retains the five-page and 500-object upstream bounds and reports truncation. Exact resource reads still require the namespace. The uniform query tools retain their current scope and limits.
+
+`events/list` advertises `kubernetes.resource.changed`. Its arguments identify one `cluster`, one exact `namespace` or `*` for all namespaces, and a unique list of one to seven workload `kinds`. Each notice carries the object's actual namespace.
+
+`events/stream` sends add, modify, and delete notices. Their `data` fields contain the `operation`, `kind`, `namespace`, `name`, and `uid`. These notices are separate from Kubernetes `Event` objects. They contain no object specifications, annotations, labels, or container data.
+
+Wait for the active frame before the initial snapshot read. Refresh the relevant snapshot after a change. Retain the last delivered cursor for reconnects. If the active frame reports `truncated`, or the stream ends with a replay gap, read a new snapshot. Resume cursors belong to one authenticated principal and one exact event scope. Replay is bounded and does not survive a process restart. Streams send heartbeats and end after at most five minutes. The event does not accept `maxAgeMs`.
+
+Activation requires a confirmed Kubernetes watch for every selected kind. The stream terminates with error `-32021` after repeated upstream watch failures. Retain the last snapshot as stale until the next active frame and snapshot read. MCP heartbeats only describe the transport.
+
+If a snapshot request reaches the cluster query limit, it returns JSON-RPC internal error `-32603`. Clients can retry snapshot reads with bounded backoff.
+
 ## Rook and Native Ceph State
 
 Reads of Rook `CephCluster`, `CephFilesystem`, `CephBlockPool`, and `CephObjectStore` resources remain coarse Kubernetes controller-state views. They report only approved custom-resource status and conditions. They do not report authoritative native OSD state, devices, safe-to-destroy decisions, cluster flags, current Dashboard metrics, or Dashboard tasks.
@@ -49,7 +80,7 @@ The [Ceph Dashboard tools](../../ceph/README.md) own native Ceph operational sta
 
 ## Normalized Results
 
-Every resource result will contain an approved subset of identity, API version, namespace, name, creation time, status, details, and conditions. Pod results also contain the Pod UID. `src/integrations/kubernetes/normalize.rs` with `Resource` and `ResourceList` will own the output model.
+Every resource result contains an approved subset of identity, API version, namespace, name, creation time, status, details, and conditions. Workload results include the object UID when present. `Resource` and `ResourceList` in `src/integrations/kubernetes/normalize.rs` own the output model.
 
 The normalized details can include:
 

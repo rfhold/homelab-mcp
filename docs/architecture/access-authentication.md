@@ -56,6 +56,8 @@ The hosted issuer supports public MCP clients through these identification paths
 - Client ID Metadata Documents (CIMD); and
 - explicit preregistration.
 
+For Artifacts on a private DNS origin, use Dynamic Client Registration with `forceDcr`. The Artifacts connection requests the advertised scope set and uses its exact HTTPS `/oauth/callback` URI. The user completes the browser connection flow before the app can read resources or start an event stream.
+
 CIMD retrieval and DCR must preserve the hardened validation rules from the generic `mcp` crate. Redirect matching must reject open redirects and unregistered destinations.
 
 Private CIMD origins remain denied unless explicitly allowlisted. The preview stack trusts only `https://preview-waltr.holdenitdown.net`; production trusts only `https://waltr.holdenitdown.net`. These environment-specific declarations do not relax HTTPS origin validation or permit wildcard trust.

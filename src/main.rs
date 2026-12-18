@@ -49,8 +49,9 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     tracing::info!(listen.address = LISTEN_ADDR, "service listening");
     let (shutdown, cleanup_shutdown) = watch::channel(false);
     let event_shutdown = shutdown.subscribe();
+    let event_services = services.clone();
     let event_task = tokio::spawn(async move {
-        services
+        event_services
             .run_events(&config.database.url, event_shutdown)
             .await;
     });
@@ -64,6 +65,14 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         },
     ));
     let signal_shutdown = shutdown.clone();
+    let alert_task = tokio::spawn(cleanup_loop(
+        shutdown.subscribe(),
+        Duration::from_secs(15),
+        move || {
+            let services = services.clone();
+            Box::pin(async move { services.observe_alerts().await })
+        },
+    ));
 
     let server_result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
@@ -75,6 +84,7 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     shutdown.send_replace(true);
     let _ = cleanup_task.await;
     let _ = event_task.await;
+    let _ = alert_task.await;
     tracing::info!("service shutdown started");
     profiling.shutdown();
     tracing::info!("service shutdown complete");

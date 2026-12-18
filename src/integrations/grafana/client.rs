@@ -253,6 +253,20 @@ impl GrafanaClient {
             .iter()
             .map(|matcher| ("filter", matcher_filter(matcher)))
             .collect();
+        self.read_alert_instances(parameters, query.limit, false)
+            .await
+    }
+
+    pub(crate) async fn status_alert_instances(&self) -> Result<Value, Error> {
+        self.read_alert_instances(Vec::new(), 1000, true).await
+    }
+
+    async fn read_alert_instances(
+        &self,
+        parameters: Vec<(&'static str, String)>,
+        limit: u16,
+        include_coverage: bool,
+    ) -> Result<Value, Error> {
         self.run(
             UpstreamRequest {
                 method: Method::GET,
@@ -264,7 +278,14 @@ impl GrafanaClient {
             "list",
             "grafana_alerting",
             OperationKind::Read,
-            |body| normalize_alert_instances(query.limit, body),
+            |body| {
+                let count = body.as_array().ok_or(Error::InvalidResponse)?.len();
+                let mut result = normalize_alert_instances(limit, body)?;
+                if include_coverage {
+                    result["truncated"] = json!(count > usize::from(limit));
+                }
+                Ok(result)
+            },
         )
         .await
     }

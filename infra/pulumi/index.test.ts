@@ -928,11 +928,12 @@ describe("standalone resource topology", () => {
 
     const expectedRules = [
       { nonResourceURLs: ["/api", "/apis", "/version", "/api/v1", "/apis/apps/v1", "/apis/autoscaling/v2", "/apis/batch/v1", "/apis/ceph.rook.io/v1", "/apis/cert-manager.io/v1", "/apis/discovery.k8s.io/v1", "/apis/events.k8s.io/v1", "/apis/gateway.networking.k8s.io/v1", "/apis/kafka.strimzi.io/v1beta2", "/apis/metrics.k8s.io/v1beta1", "/apis/networking.k8s.io/v1", "/apis/policy/v1", "/apis/postgresql.cnpg.io/v1", "/apis/storage.k8s.io/v1", "/apis/velero.io/v1"], verbs: ["get"] },
-      { apiGroups: [""], resources: ["namespaces", "nodes", "pods", "services", "persistentvolumeclaims"], verbs: ["get", "list"] },
+      { apiGroups: [""], resources: ["namespaces", "nodes", "services", "persistentvolumeclaims"], verbs: ["get", "list"] },
+      { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
       { apiGroups: [""], resources: ["pods/log"], verbs: ["get"] },
       { apiGroups: ["events.k8s.io"], resources: ["events"], verbs: ["get", "list"] },
-      { apiGroups: ["apps"], resources: ["deployments", "statefulsets", "daemonsets", "replicasets"], verbs: ["get", "list"] },
-      { apiGroups: ["batch"], resources: ["jobs", "cronjobs"], verbs: ["get", "list"] },
+      { apiGroups: ["apps"], resources: ["deployments", "statefulsets", "daemonsets", "replicasets"], verbs: ["get", "list", "watch"] },
+      { apiGroups: ["batch"], resources: ["jobs", "cronjobs"], verbs: ["get", "list", "watch"] },
       { apiGroups: ["metrics.k8s.io"], resources: ["pods", "nodes"], verbs: ["get", "list"] },
       { apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get", "list"] },
       { apiGroups: ["networking.k8s.io"], resources: ["ingresses", "networkpolicies"], verbs: ["get", "list"] },
@@ -1282,17 +1283,10 @@ describe("standalone resource topology", () => {
       join(__dirname, "..", "..", ".tekton", "homelab-mcp-preview.yaml"),
       "utf8",
     );
-    assert.doesNotMatch(pipeline, /pulumi preview --stack preview/);
-    const apply = pipeline
-      .split("\n")
-      .find((line) => line.includes("pulumi up --stack preview"));
-    assert.ok(apply);
-    assert.match(apply, /--yes --skip-preview/);
-    assert.match(
-      pipeline,
-      /\/usr\/local\/bin\/kubectl version --client --output=json/,
-    );
-    assert.match(pipeline, /"gitVersion":"v1\.33\.5"/);
+    assert.doesNotMatch(pipeline, /pulumi preview/);
+    assert.match(pipeline, /raw\/commit\/[0-9a-f]{40}\/src\/components\/tekton-tasks\/service-pulumi-up-v1\.yaml/);
+    assert.match(pipeline, /- name: deploy-preview[\s\S]*taskRef:\n\s+name: service-pulumi-up-v1[\s\S]*- name: stack\n\s+value: "preview"/);
+    assert.match(pipeline, /- name: image-config\n\s+value: '\{"image":"\$\(tasks\.create-manifest\.results\.image\)"\}'/);
   });
 
   test("pins and verifies the multi-architecture kubectl image input", () => {
@@ -1350,48 +1344,15 @@ describe("standalone resource topology", () => {
     assert.match(taskRunSpecs, /serviceAccountName: openbao-pulumi-admin-v1[\s\S]*kubernetes\.io\/arch: amd64/);
 
     const deployStart = pipeline.indexOf("      - name: deploy-preview");
-    const deployEnd = pipeline.indexOf("\n        params:", deployStart);
+    const deployEnd = pipeline.indexOf("\n  workspaces:", deployStart);
     assert.ok(deployStart >= 0 && deployEnd > deployStart);
     const deployTask = pipeline.slice(deployStart, deployEnd);
     const outsideDeployTask = pipeline.slice(0, deployStart) + pipeline.slice(deployEnd);
-    assert.match(deployTask, /name: openbao-ci-jwt[\s\S]*defaultMode: 256[\s\S]*serviceAccountToken:[\s\S]*path: token[\s\S]*audience: openbao-pulumi-admin-v1[\s\S]*expirationSeconds: 600/);
-    assert.match(deployTask, /name: openbao-ci-session\n\s+emptyDir:\n\s+medium: Memory\n\s+sizeLimit: 64Ki/);
-    assert.match(deployTask, /name: openbao-login\n\s+ref:\n\s+name: openbao-kubernetes-login/);
-    assert.match(deployTask, /name: role\n\s+value: openbao-pulumi-admin-v1\n\s+- name: expected-policy\n\s+value: openbao-pulumi-admin\n\s+- name: max-lease-seconds\n\s+value: "1800"/);
-    assert.doesNotMatch(deployTask, /name: (?:jwt-volume-name|session-volume-name)/);
-    assert.match(deployTask, /secretName: tekton-cluster-kubeconfig/);
-    assert.match(deployTask, /name: KUBECONFIG\n\s+value: \/etc\/kubeconfig\/kubeconfig/);
-    assert.match(deployTask, /name: pulumi-credentials/);
-    assert.match(deployTask, /name: authentik-credentials/);
-    assert.match(deployTask, /name: grafana-credentials/);
-    const applyStart = deployTask.indexOf("            - name: apply-preview");
-    assert.ok(applyStart >= 0);
-    const applyStep = deployTask.slice(applyStart);
-    assert.match(applyStep, /name: openbao-ci-session\n\s+mountPath: \/var\/run\/secrets\/openbao-ci\/session/);
-    assert.doesNotMatch(applyStep, /(?:openbao-ci-jwt|\/var\/run\/secrets\/openbao-ci\/jwt)/);
-    assert.match(applyStep, /\$\{VAULT_TOKEN\+x\}/);
-    assert.match(applyStep, /\$\{BAO_TOKEN\+x\}/);
-    assert.match(applyStep, /token_file=\/var\/run\/secrets\/openbao-ci\/session\/token/);
-    assert.match(applyStep, /test -f "\$token_file"[\s\S]*test -s "\$token_file"/);
-    assert.match(applyStep, /stat -c '%a' "\$token_file"`" = 400/);
-    assert.match(applyStep, /VAULT_TOKEN="`cat "\$token_file"`"/);
-    assert.match(applyStep, /test -n "\$VAULT_TOKEN"[\s\S]*test "\$\{#VAULT_TOKEN\}" -le 4096/);
-    assert.match(applyStep, /export VAULT_TOKEN/);
-    assert.match(applyStep, /unset VAULT_TOKEN/);
-    assert.match(applyStep, /rm -f "\$token_file"/);
-    assert.match(applyStep, /trap cleanup EXIT/);
-    assert.match(applyStep, /bun install --frozen-lockfile/);
-    assert.match(applyStep, /pulumi up --stack preview --yes --skip-preview --config "image=\$\(params\.image\)"/);
-    assert.doesNotMatch(applyStep, /(?:curl|jq|jwt|auth\/kubernetes\/login|export BAO_TOKEN)/i);
-    assert.doesNotMatch(outsideDeployTask, /(?:openbao-ci-jwt|openbao-ci-session|openbao-kubernetes-login|audience: openbao-pulumi-admin-v1)/);
-    assert.doesNotMatch(pipeline, /openbao-pulumi-credentials/);
+    assert.match(deployTask, /taskRef:\n\s+name: service-pulumi-up-v1/);
+    assert.match(deployTask, /- name: openbao-enabled\n\s+value: "true"/);
+    assert.doesNotMatch(outsideDeployTask, /- name: openbao-enabled/);
+    assert.doesNotMatch(pipeline, /(?:openbao-ci-jwt|openbao-ci-session|openbao-pulumi-credentials)/);
     assert.doesNotMatch(pipeline, /(?:uv lock --check|python -m unittest discover)/);
-    assert.doesNotMatch(deployTask, /(?:results\.|\$\(results\.|secretName: openbao)/);
-    assert.match(pipeline, /getent passwd 65532.*homelab-mcp:x:65532:65532::\/data:\/usr\/sbin\/nologin/);
-    assert.match(pipeline, /getent group 65532.*homelab-mcp:x:65532:/);
-    assert.match(pipeline, /\/usr\/bin\/ssh-keygen -\? 2>&1/);
-    assert.match(pipeline, /usage: ssh-keygen/);
-    assert.match(pipeline, /No user exists/);
     assert.doesNotMatch(pipeline, /(?:ssh-keyscan|pyinfra\s|deploys\/entrypoints)/);
   });
 

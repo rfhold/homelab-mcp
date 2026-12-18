@@ -322,6 +322,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn artifacts_https_callback_accepts_public_dcr_with_global_scopes() {
+        let callback = "https://artifacts.holdenitdown.net/oauth/callback";
+        let request: mcp::McpPublicClientRegistrationRequest =
+            serde_json::from_value(serde_json::json!({
+                "client_name": "Artifacts",
+                "application_type": "web",
+                "redirect_uris": [callback],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none",
+                "scope": "mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run"
+            }))
+            .expect("Artifacts registration body must deserialize");
+        let registration = request
+            .validate_and_normalize(false, 16, 2048)
+            .expect("Artifacts HTTPS public-client registration must be accepted");
+        assert_eq!(registration.redirect_uris, [callback]);
+    }
+
     #[tokio::test]
     async fn consent_only_approves_the_exact_resource_and_scope_set() {
         let consent = AutoApproveConsent {

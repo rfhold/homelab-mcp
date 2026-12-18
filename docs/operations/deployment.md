@@ -47,6 +47,16 @@ The deployed `/health` remains unconditional. `/ready` performs bounded live Pos
 
 The generic `mcp` dependency embeds its PostgreSQL migrations. The application binary also embeds migrations from `migrations/`, including `homelab.machines`, through `sqlx::migrate!` in `src/database.rs`.
 
+The [alert journal](../status/README.md) adds its own tables through the
+application migration sequence. The observer acquires a database lease and
+resumes from committed observations. After a restart, use `alerts/history`
+to check for a collection gap and confirm that fresh observations resume.
+Roll back the consuming app first. Retain the journal tables and migration
+records. The service checks applied migration versions at startup, so a
+fallback image must embed the journal migration even if that image does not
+run the observer. Rolling forward resumes observation and applies the
+normal expiry policy.
+
 The runtime contains Python 3.13, uv, the locked pyinfra environment, OpenSSH client tools, `kubectl`, CA certificates, the fixed deploy sources, and the Rust service binary. It runs as UID/GID 65532 under the named `homelab-mcp` NSS identity while retaining numeric `USER 65532:65532` and ownership of `/data`.
 
 The image includes OCI source and revision labels. It has no Docker `HEALTHCHECK`; Kubernetes owns health checks.
@@ -122,7 +132,7 @@ Runtime configuration defines one through 32 exact cluster objects and rejects u
 
 The Tekton deployment kubeconfig serves only as provider bootstrap authority. The runtime uses dedicated reduced credentials for one combined exact-RBAC ServiceAccount in each target cluster.
 
-Each declared runtime ServiceAccount receives cluster-wide fixed reads, exact get-only discovery routes, core `pods/log` `get`, and only the approved curated writes. It receives no authority for application wildcards, Secrets, ConfigMaps, arbitrary CRDs, any other Pod subresource, extra pod-log verbs, exec, attach, proxy, port-forward, node writes, force deletion, or general mutations. Kubernetes may separately grant broader authenticated discovery through `system:discovery`; the application grant does not remove inherited defaults.
+Each declared runtime ServiceAccount receives cluster-wide fixed reads, workload and Pod `watch`, exact get-only discovery routes, core `pods/log` `get`, and only the approved curated writes. It receives no authority for application wildcards, Secrets, ConfigMaps, arbitrary CRDs, any other Pod subresource, extra pod-log verbs, exec, attach, proxy, port-forward, node writes, force deletion, or general mutations. Kubernetes may separately grant broader authenticated discovery through `system:discovery`; the application grant does not remove inherited defaults.
 
 The deployment mounts runtime kubeconfigs separately from provider credentials, application secrets, and OAuth key material. NetworkPolicy derives each cluster egress port from the same validated server URL, using its explicit port or HTTPS default 443, and pairs it with only that cluster's configured endpoint CIDRs.
 
