@@ -19,7 +19,7 @@ The preview workflow deployed commit `798dd92` successfully.
 | Preview | `homelab-mcp-preview` | `preview-homelab-mcp.holdenitdown.net` |
 | Production | `homelab-mcp` | `homelab-mcp.holdenitdown.net` |
 
-`infra/pulumi/` defines both stacks with Pulumi TypeScript and Bun. Stack configuration files contain no image or secret values.
+`infra/pulumi/` defines both stacks with Pulumi TypeScript and Bun. Stack files store webhook secrets as Pulumi ciphertext. CI supplies the immutable image reference.
 
 ## Declared Resources
 
@@ -83,13 +83,13 @@ The non-expiring Grafana token requires explicit rotation and revocation procedu
 
 ## Grafana Alert Webhook
 
-The receiver defaults to off. Preview accepts the Pulumi secret `grafanaWebhookSecret` and optional `eventRetentionDays` (1–90, default 7). Production rejects both keys. The application Secret supplies `HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET` and `HOMELAB_MCP_EVENT_RETENTION_DAYS`. Reserve one PostgreSQL connection per replica beyond the application pool for `LISTEN`.
+The receiver defaults to off. Preview and production accept the Pulumi secret `grafanaWebhookSecret` and optional `eventRetentionDays` (1–90, default 7). Use a distinct secret and Grafana contact point for each stack. The application Secret supplies `HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET` and `HOMELAB_MCP_EVENT_RETENTION_DAYS`. Reserve one PostgreSQL connection per replica beyond the application pool for `LISTEN`.
 
 For an approved rollout:
 
 1. Check the [resource cutover](../architecture/mcp-interface.md) with clients.
 2. Generate a separate random secret with at least 32 bytes and no control characters or surrounding whitespace.
-3. Set the preview secret through the approved secret channel.
+3. Set the secret on the target stack through the approved secret channel.
 4. Deploy the application with the new environment. Restart all replicas after any secret change.
 5. Check `homelab://grafana/webhook/status` for `enabled: true`.
 6. Configure the [Grafana contact point](../architecture/alert-events.md#contact-point) with the same secret.

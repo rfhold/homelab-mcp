@@ -1390,7 +1390,7 @@ describe("standalone resource topology", () => {
     }
   });
 
-  test("opts into Grafana webhooks only through the preview application Secret", async () => {
+  test("opts into Grafana webhooks through each stack's application Secret", async () => {
     const baseConfig = allConfig();
     const secretKey = "homelab-mcp:grafanaWebhookSecret";
     const daysKey = "homelab-mcp:eventRetentionDays";
@@ -1424,15 +1424,19 @@ describe("standalone resource topology", () => {
         await assert.rejects(import(`./index.ts?retention=${days}`), /eventRetentionDays/);
       }
       await pulumi.runtime.setMocks(mocks, "homelab-mcp", "prod", false);
-      for (const key of [secretKey, daysKey]) {
-        setAllConfig({
-          ...baseConfig,
-          "homelab-mcp:openbaoEnabled": "false",
-          "homelab-mcp:openbaoCreateSshMount": "false",
-          [key]: key === secretKey ? fixture : "1",
-        }, key === secretKey ? [secretKey] : []);
-        await assert.rejects(import(`./index.ts?prod=${key}`), /preview-only/);
-      }
+      const prodFixture = "production-distinct-secret-for-tests";
+      setAllConfig({
+        ...baseConfig,
+        "homelab-mcp:namespace": "homelab-mcp",
+        "homelab-mcp:openbaoEnabled": "false",
+        "homelab-mcp:openbaoCreateSshMount": "false",
+        [secretKey]: prodFixture,
+        [daysKey]: "1",
+      }, [secretKey]);
+      await import(`./index.ts?webhook=${"prod"}`);
+      await pulumi.runtime.disconnect();
+      assert.equal(environment().HOMELAB_MCP_GRAFANA_WEBHOOK_SECRET, prodFixture);
+      assert.equal(environment().HOMELAB_MCP_EVENT_RETENTION_DAYS, "1");
     } finally {
       await pulumi.runtime.setMocks(mocks, "homelab-mcp", "test", false);
       setAllConfig(baseConfig);

@@ -47,4 +47,6 @@ config:
   homelab-mcp:openbaoEndpointCidrs: [172.16.3.0/24]
   homelab-mcp:openbaoPort: 443
   homelab-mcp:deployMachineSshEgressCidrs: [172.16.0.0/16]
+  homelab-mcp:grafanaWebhookSecret:
+    secure: v1:KZ2XqcYEd9EzaT6r:4uQnrMvRNDQwJAIzKtUx2tuy6lupXEMJJm6oMlZu5OISgAymkaUESRnz8ukuS14ITGR3rHIYoxp3sGMx+uCFiZcx4q7xhagKnGhGe+wnpvc=
 encryptionsalt: v1:JpursO2VfUY=:v1:b36ZTkbO7H7FZE0d:kQRTPgYHEdvYZTV5kFmLRAlYatccPg==

@@ -98,12 +98,6 @@ validateOpenBaoStack(pulumi.getStack(), openbaoEnabled, openbaoCreateSshMount);
 const grafanaWebhookSecret = config.getSecret("grafanaWebhookSecret");
 const eventRetentionDays = config.get("eventRetentionDays");
 if (
-  pulumi.getStack() !== "preview" &&
-  (grafanaWebhookSecret !== undefined || eventRetentionDays !== undefined)
-) {
-  throw new Error("grafanaWebhookSecret and eventRetentionDays are preview-only");
-}
-if (
   eventRetentionDays !== undefined &&
   (!/^\d+$/.test(eventRetentionDays) ||
     Number(eventRetentionDays) < 1 ||
