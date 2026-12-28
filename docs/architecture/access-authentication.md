@@ -16,15 +16,40 @@ The resource value has exact-string semantics. Alternate origins, paths, query s
 
 Each `/mcp` request stands alone after token validation. The service requires no MCP session identifier and stores no MCP protocol session state.
 
-The same OAuth and Origin checks cover event discovery, streams, and history. All authorized clients share the event log. A cursor identifies a position and grants no access. The optional [Grafana webhook](alert-events.md) accepts only timestamped HMAC requests outside `/mcp`. Its secret grants no MCP access.
+The same OAuth and Origin checks cover event discovery, streams, and history. A cursor identifies a position and grants no access. The optional [Grafana webhook](alert-events.md) accepts only timestamped HMAC requests outside `/mcp`. Its secret grants no MCP access.
 
-Every MCP request must use a locally issued ES256 JWT access token. Each token must use JWT type `at+jwt` and contain the exact global scope set: `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`.
+Every MCP request requires a locally issued ES256 `at+jwt` access token. The issuer advertises `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`. Administration requires all eight. Foreground readers must request exactly `mcp:use kubernetes:read`. Clients that automatically request every advertised scope need an explicit scope override for read access.
 
-The global set gates every implemented tool, including Grafana, Tekton, Kubernetes, Ceph, machines, and deploys. Waltr requests all eight scopes automatically. It does not enforce access per tool or action.
+Waltr validates the token, persisted client and grant, resource, issuer, revocation and `mcp:use`. [Application policy](../../src/mcp/access.rs) then binds the verified principal and client to exactly one grant and checks its full scope set and expiry. Every list, template, skill manifest, skill file, read, tool call and stream checks the resulting policy. Projection follows authorization. Grant expiry also shortens the stream authorization lease.
 
-The lack of per-tool enforcement means every authenticated MCP principal receives Ceph OSD mark, reweight, scrub, destroy, and purge authority. Preview also uses each cluster's shared Dashboard administrator credential under an explicit exception. Dedicated least-privilege accounts and explicit authorization review remain production gates.
+## Grant configuration
 
-Historical preview grants contain only `mcp:use`. Users and clients from that deployed revision must complete browser authorization again after the eight-scope set takes effect.
+Set `HOMELAB_MCP_OAUTH_GRANTS` to a JSON array (Pulumi secret object `mcpOAuthGrants`). Example with synthetic values:
+
+```json
+[{"principal":"authentik:example","client_id":"explorer-client","artifact":"cluster-explorer","purpose":"foreground","environment":"preview","revision":1,"expires_at":"2027-01-01T00:00:00Z","access":{"role":"namespace","cluster":"east","namespace":"demo","logs":false}}]
+```
+
+Use the registered OAuth client ID and the principal computed as `authentik:` plus unpadded base64url SHA-256 of the verified issuer, one zero byte, and subject. Match `HOMELAB_MCP_DEPLOYMENT_ENVIRONMENT`. Use a positive revision, RFC3339 expiry and a dedicated client per artifact and purpose. Waltr carries no authenticated artifact identity within a client. The connecting service must isolate credentials and enforce artifact, principal, purpose and revision before each request. Never share an administrator connection with a dashboard. Request metadata cannot select a grant.
+
+| `access.role` | Required extra fields | Access |
+| --- | --- | --- |
+| `namespace` | `cluster`, `namespace`, `logs` | Scoped workload resources, search, exact object, owners and workload changes. Include the granted namespace in search and inventory input. |
+| `cluster` | `cluster`, `logs` | All namespaces in one cluster, approved normalized Kubernetes reads, node metrics, activity, traffic and storage summaries. |
+| `fleet` | `logs` | All configured clusters plus overview, current alerts, observed alert history, status changes and alert transitions. |
+| `admin` | None | All integrations and consequential operations. Requires `purpose: administration`. |
+
+Reader roles require `purpose: foreground`. `logs: true` adds scoped Pod tails and `kubernetes.pod_logs`. The default recommendation is `false`. No reader can access raw Grafana queries, the webhook log, native Ceph administration, Tekton, machine inventory or deploys. Dedicated least-privilege upstream accounts and explicit authorization review remain production gates. Preview's shared Dashboard administrator credential is an exception.
+
+On upgrade, the [migration](../../migrations/20261228000000_preserve_existing_grants.sql) records only non-revoked grant IDs and principals with the exact eight admin scopes. Without explicit policy, those grants retain access. Those principals can authenticate again through Authentik and authorize all eight scopes, even after client registration changes. Fresh databases admit nobody. A single-scope grant never establishes administrator status.
+
+Legacy access carries the original risk: a recognized administrator can authorize another registered client for every operation. Revocation invalidates the individual grant. It does not remove that principal from the migration snapshot. To end legacy eligibility, deploy explicit policy. The first startup with any explicit array permanently retires legacy access, including renewed grants. `[]` denies everyone. Removal of the key afterward also denies everyone. Provision each approved operator before this switch.
+
+The [OAuth store adapter](../../src/oauth/grants.rs) records an active policy version in PostgreSQL for each distinct grant fingerprint. The fingerprint covers every configured field, including revision, expiry and access. Each code digest records that version. Code exchange binds the actual Waltr grant ID to the same version before the client receives tokens. Every refresh, access check and stream lease recheck requires that active version and exact scopes. A refresh cannot change the grant. Waltr commits its records first. If the application cannot persist the association, the credentials grant no access. Restart authorization after a failed exchange.
+
+Unchanged policies survive restart. A change or removal retires the previous version. A rollback creates a fresh version even for an identical prior fingerprint. Old grants and unredeemed codes stay invalid. Restart browser authorization, paged reads and subscriptions after a policy change. Cursor scope includes the OAuth grant ID and configured grant.
+
+Use the same policy on every replica. Change revision with each policy update. Stop old replicas before the switch. A stale deployment can retire current policy versions at startup. A rollback to a binary that lacks these checks bypasses the contract. Preserve both schemas together. A database restore can restore old grants and policies; reconcile access before traffic resumes.
 
 Authentik provides browser identity only. Authentik access tokens, ID tokens, and other Authentik credentials never authorize `/mcp`.
 
@@ -44,7 +69,7 @@ The service must publish protected-resource and authorization-server metadata fo
 
 An unauthenticated `/mcp` request must return HTTP 401. Its `WWW-Authenticate` header must use the `Bearer` scheme and a `resource_metadata` parameter with the absolute protected-resource metadata URL.
 
-An invalid, expired, or incorrectly bound token must return HTTP 401 with Bearer error `invalid_token`. A valid token that lacks any required scope returns HTTP 403 with Bearer error `insufficient_scope` and scope `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`.
+Invalid, expired, incorrectly bound or unapproved tokens return HTTP 401. Waltr can return HTTP 403 `insufficient_scope` for a missing transport scope. Authenticated operations outside the grant return a JSON-RPC error.
 
 Challenges and OAuth errors must not include tokens, authorization codes, client secrets, signing material, or OIDC transaction values.
 
@@ -56,7 +81,7 @@ The hosted issuer supports public MCP clients through these identification paths
 - Client ID Metadata Documents (CIMD); and
 - explicit preregistration.
 
-For Artifacts on a private DNS origin, use Dynamic Client Registration with `forceDcr`. The Artifacts connection requests the advertised scope set and uses its exact HTTPS `/oauth/callback` URI. The user completes the browser connection flow before the app can read resources or start an event stream.
+For Artifacts on a private DNS origin, use Dynamic Client Registration with `forceDcr`, retain the registered client ID, provision its policy before consent and use the exact HTTPS `/oauth/callback` URI. Request the grant's scope set. Complete browser authorization before reads or streams.
 
 CIMD retrieval and DCR must preserve the hardened validation rules from the generic `mcp` crate. Redirect matching must reject open redirects and unregistered destinations.
 
@@ -80,9 +105,7 @@ The callback verifies state, nonce, PKCE, signature, issuer, audience, expiratio
 
 `homelab-mcp` does not own OIDC transaction persistence or callback protocol logic.
 
-After successful authentication, hosted continuation approves only the configured `/mcp` resource and `Config::REQUIRED_OAUTH_SCOPES`. It rejects any different resource or scope. The exact set is `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`.
-
-Waltr currently requires the complete set for every `/mcp` request. It does not enforce scopes per tool or action. This wiring has local test coverage but no browser or deployed verification.
+Hosted continuation approves only the configured `/mcp` resource and an unexpired client and scope combination. The store adapter checks the authenticated principal on authorization context lookup, including remembered consent. It checks the principal again at code issue, grant issuance, refresh and access.
 
 Authentik session lifetime does not extend local authorization codes, access tokens, refresh generations, or OIDC transactions.
 
@@ -108,7 +131,7 @@ The local issuer signs access tokens with ES256. Each access token must:
 - identify the configured local issuer exactly;
 - bind its audience to the exact configured `/mcp` resource;
 - remain within its validity interval; and
-- contain every independently matched value from `Config::REQUIRED_OAUTH_SCOPES`.
+- contain the exact scope set for the grant.
 
 The `/mcp` boundary must validate the signature, algorithm, token type, issuer, exact audience, time claims, and scope before MCP request handling.
 

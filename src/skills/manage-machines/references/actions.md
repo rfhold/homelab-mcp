@@ -16,6 +16,6 @@ The SSH identity is fixed to port 22 and user homelab. Unpinned hosts are not tr
 
 Consequential `execute` action `deploy.run` accepts only discovered approved `deploy_id` and exact `machine_id` UUID. Catalog entries determine availability, entrypoint, inventory, timeout, and runtime policy. Require target-specific execution approval even for a catalog entry described as read-only. No arbitrary commands, paths, inventory payloads, or bootstrap action are exposed. Acceptance or cancellation is not proof of completion; report unknown outcomes and never retry automatically.
 
-Uniform tools take `action`, typed `input`, optional jq-compatible `filter`, and no help actions. Resources are discovery only; no editable text or per-action OAuth enforcement is provided.
+Continue inventory reads with `page.nextCursor` as `input.cursor`, keeping the same limit. After approval, call the tool by its full name with typed fields. Grouped calls accept `action`, `input` and optional `filter`. Read the resulting item again to confirm its state.
 
 Resource template descriptions supply input schemas. Resource parameters `input` (JSON object) and `filter` (jq expression) are percent-encoded query values; path identities must not also appear in input. Discover templates before constructing a URI.

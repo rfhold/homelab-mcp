@@ -1,7 +1,8 @@
 use super::*;
 use sha2::{Digest as _, Sha256};
 
-const NAMES: [&str; 5] = [
+const NAMES: [&str; 6] = [
+    "inspect-workloads",
     "investigate-observability",
     "maintain-ceph",
     "manage-machines",
@@ -80,7 +81,7 @@ async fn skills_http_list_get_and_all_manifest_reads_match_authored_bytes() {
             files_read += 1;
         }
     }
-    assert_eq!(files_read, 10);
+    assert_eq!(files_read, 12);
     for (method, params, code) in [
         (
             "skills/get",
@@ -162,7 +163,7 @@ async fn domain_action_enums_are_exact_and_all_generated_help_calls_are_rejected
             ],
         ),
     ];
-    assert_eq!(tools.len(), expected.len());
+    assert_eq!(tools.len(), expected.len() + 31);
     let mut count = 0;
     for (name, actions) in expected {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -178,6 +179,32 @@ async fn domain_action_enums_are_exact_and_all_generated_help_calls_are_rejected
             json!(actions)
         );
         count += actions.len();
+        for (action, grouped) in actions.iter().zip(action_schemas(tool)) {
+            let named = tools.iter().find(|tool| tool["name"] == *action).unwrap();
+            assert_eq!(named["annotations"], tool["annotations"]);
+            let constraints = |schema: &Value| {
+                let mut fields = schema.as_object().unwrap().clone();
+                fields.remove("title");
+                fields.remove("description");
+                fields
+            };
+            assert_eq!(
+                constraints(&named["inputSchema"]),
+                constraints(&grouped["input_schema"])
+            );
+            let (_, result) = post_mcp(
+                &endpoint,
+                request(
+                    "tools/call",
+                    "invalid",
+                    json!({
+                        "name":action,"arguments":{"unknown_field":true}
+                    }),
+                ),
+            )
+            .await;
+            assert_eq!(result["error"]["code"], -32602, "{result}");
+        }
         for action in [
             "help",
             "help.osd",
@@ -445,8 +472,8 @@ async fn collection_links_are_projectable_and_readable() {
     case "$argument" in
         --raw=/api/v1/namespaces\?*) printf '%s' '{"metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"demo"}}]}' ; exit 0 ;;
         --raw=/api/v1/namespaces/demo/pods\?*) printf '%s' '{"metadata":{"resourceVersion":"2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}]}' ; exit 0 ;;
-        --raw=/api/v1/pods\?limit=100) printf '%s' '{"metadata":{"continue":"page2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"}}]}' ; exit 0 ;;
-        --raw=/api/v1/pods\?limit=100\&continue=page2) printf '%s' '{"metadata":{},"items":[{"metadata":{"name":"prod-pod","namespace":"prod","uid":"prod-id"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=1|--raw=/api/v1/pods\?limit=100) printf '%s' '{"metadata":{"continue":"page2"},"items":[{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"}}]}' ; exit 0 ;;
+        --raw=/api/v1/pods\?limit=1\&continue=page2|--raw=/api/v1/pods\?limit=100\&continue=page2) printf '%s' '{"metadata":{},"items":[{"metadata":{"name":"prod-pod","namespace":"prod","uid":"prod-id"}}]}' ; exit 0 ;;
         --raw=/api/v1/namespaces/demo/pods/demo-pod) printf '%s' '{"metadata":{"name":"demo-pod","namespace":"demo","uid":"pod-id"},"status":{"phase":"Running"}}' ; exit 0 ;;
         --raw=/api/*) version=${argument#--raw=/api/} ;;
         --raw=/apis/*) version=${argument#--raw=/apis/} ;;
@@ -473,6 +500,32 @@ exit 1
         .kubernetes = KubernetesCatalog::new(vec![config]).unwrap();
     let (origin, server) = serve(streamable_http_router(handler)).await;
     let endpoint = format!("{origin}/mcp");
+    let fetch = async |input: Value| {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("input", &input.to_string())
+            .finish();
+        let uri = format!("homelab://kubernetes/clusters/test/workloads/pod?{query}");
+        let (_, response) = post_mcp(
+            &endpoint,
+            request("resources/read", "page", json!({"uri":uri})),
+        )
+        .await;
+        serde_json::from_str::<Value>(
+            response["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{response}")),
+        )
+        .unwrap()
+    };
+    let first = fetch(json!({"limit":1})).await;
+    assert_eq!(first["items"][0]["name"], "demo-pod");
+    assert_eq!(first["page"]["hasMore"], true);
+    let cursor = first["page"]["nextCursor"].as_str().unwrap();
+    assert_ne!(cursor, "page2");
+    let last = fetch(json!({"limit":1,"cursor":cursor})).await;
+    assert_eq!(last["items"][0]["name"], "prod-pod");
+    assert_eq!(last["page"]["hasMore"], false);
+    assert!(last["page"]["nextCursor"].is_null());
     for (collection, filter, expected_link, result_type) in [
         (
             "homelab://grafana/dashboards",

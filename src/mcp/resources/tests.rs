@@ -2,6 +2,28 @@ use super::*;
 use Route::*;
 
 #[test]
+fn namespace_readers_never_receive_cluster_index_timestamps() {
+    let access = Access::Namespace {
+        cluster: "test".into(),
+        namespace: "demo".into(),
+        logs: false,
+    };
+    let coverage = json!({"observed_at":"cluster-time", "indexed":22, "revision":"cluster-change", "state":"current"});
+    for (route, metadata) in [
+        (StatusObject, coverage.clone()),
+        (ClusterSearch, json!([coverage])),
+        (StatusWorkloads, json!([coverage])),
+    ] {
+        let mut result = json!({"result":{"observed_at":"cluster-time","coverage":metadata,"items":[{"created_at":"object-time"}]}});
+        access.project(route, &mut result);
+        assert!(!result.to_string().contains("cluster-"));
+        assert!(!result.to_string().contains("indexed"));
+        assert!(result.to_string().contains("object-time"));
+        assert!(result.to_string().contains("current"));
+    }
+}
+
+#[test]
 fn navigation_preserves_scope_and_truncation() {
     let mut objects = json!({"result":{"metadata":{"truncated":true},"items":[{"kind":"pod","namespace":"ns","name":"app"}]}});
     links::snapshot(Objects, &json!({"cluster":"test"}), &mut objects).unwrap();
@@ -90,6 +112,11 @@ fn uri_parameters_are_bounded_and_unambiguous() {
         "homelab://machines?input={}&input={}",
         "homelab://machines?filter=x&filter=y",
         "homelab://machines?filter=%FF",
+        "homelab://status/clusters/%2E%2E/search",
+        "homelab://status/clusters/test%2Fother/search",
+        "homelab://status/clusters/%74est/search",
+        "homelab://status/clusters/test/search?input={\"cluster\":\"other\"}",
+        "homelab://status/clusters/test/objects/pod/demo/foo?input={\"namespace\":\"other\"}",
         "homelab://grafana/dashboards/a%2Fb",
         "homelab://grafana/dashboards/%GG",
         "homelab://grafana/dashboards/foo?input={\"uid\":\"foo\"}",

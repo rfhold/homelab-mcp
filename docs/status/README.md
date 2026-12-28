@@ -54,6 +54,11 @@ partial or denied result has no exact total. Read a new page after an inventory
 notice. The original Kubernetes snapshots and workload event stream remain
 available.
 
+Namespace grants omit the cluster index timestamp from the workload, search and
+object responses. Coverage also omits that timestamp, the index size and its
+revision. Use the state and boundary for completeness. Individual objects retain
+their own lifecycle timestamps.
+
 `alert.transition` starts at the journal tail without a cursor. Its default
 filter is unsuppressed new critical alerts. Specify an exact `cluster`, omit it
 for fleet, or use an empty cluster for unassigned targets. The server can replay

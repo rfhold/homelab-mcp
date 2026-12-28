@@ -103,7 +103,7 @@ Tests must cover the [access contract](../architecture/access-authentication.md)
 - absence of MCP session identifiers and protocol session state;
 - Bearer challenges for absent, invalid, and insufficient-scope tokens;
 - direct Authentik access-token and ID-token rejection;
-- exact eight-scope global enforcement through `Config::REQUIRED_OAUTH_SCOPES`;
+- exact two-scope reader or eight-scope admin enforcement, client and actor binding, expiry and revision changes;
 - DCR, hardened CIMD, and native loopback redirects;
 - authorization code PKCE S256 and redirect binding;
 - Authentik OIDC state, nonce, PKCE, signature, issuer, and audience checks;
@@ -114,11 +114,17 @@ Tests must cover the [access contract](../architecture/access-authentication.md)
 
 Negative tests must verify that errors, logs, redirects, traces, and MCP content contain no secret material.
 
+For the grant migration test, use a fresh disposable PostgreSQL database named `homelab_grants_test` on `127.0.0.1`. Set `HOMELAB_MCP_GRANTS_TEST_DATABASE_URL` to its local URL without query parameters. The test creates Waltr state first, then applies the application migrations. It checks legacy renewal, code exchange, refresh, policy change, restart, stale replicas and rollback.
+
+```sh
+cargo +1.96.0 test --locked --all-features --lib postgres_grant_provisioning_refresh_and_rollback -- --ignored
+```
+
 Focused incremental SSE tests cover string and integer progress-token correlation, strictly increasing values, and the fixed safe payload shape. They also cover delivery before completion, omission without a token, short calls, terminal-result ordering, stream closure, and reporter termination.
 
 ## MCP Skills Contract Coverage
 
-The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage of five packages, ten manifest files, frontmatter, digests, sizes, errors, OAuth, and Origin checks. Assert four tools, 31 actions, 17 fixed resources, and 62 templates. Reject retired actions. Check links, annotations, filters, errors, images, progress, and the Docker build's `src` copy.
+The [MCP Skills contract](../architecture/mcp-skills.md) requires local HTTP coverage of six packages, twelve manifest files, frontmatter, digests, sizes, errors, OAuth, and Origin checks. Assert four grouped tools, 31 individually named actions, 17 fixed resources, and 62 templates for admins. Verify scoped discovery, skill files and dispatch for readers. Reject retired actions. Check links, annotations, filters, errors, images, progress, and the Docker build's `src` copy.
 
 ## Alert Events
 
@@ -160,7 +166,7 @@ Dashboard and render tests additionally cover:
 Alerting tests must additionally cover:
 
 - uniform tool annotations, Grafana query/render/create routing, and definition-resource discovery;
-- the eight-scope global authorization boundary, lack of Grafana-specific enforcement, and rejection of actions sent to the wrong tool;
+- admin-only Grafana tools and rejection of actions sent to the wrong tool;
 - separate alert-rule and recording-rule schemas, limits, and action-specific safe messages;
 - classification by the shared provisioning response's `record` field, category filtering before limits, and opposite-category exclusion;
 - strict normalization only for selected entries up to each limit, with malformed `record` discriminators rejected;
@@ -188,7 +194,7 @@ For actions whose upstream API accepts a limit, tests must prove that Grafana re
 Tests must cover the [Tekton tool specifications](../tekton/README.md), including:
 
 - listed action schemas, filters, action separation, and exact MCP annotations;
-- the eight-scope global authorization boundary, lack of Tekton-specific enforcement, and access by every principal that passes the global gate;
+- admin-only Tekton resources and actions;
 - PAC `Repository` authority in fixed namespace `pipelines-as-code`;
 - canonical `org/repo` keys from valid fixed-origin Forgejo URLs for all repository selectors and relationships, including safe unreserved percent-decoding and encoded-separator rejection;
 - internal-only PAC custom-resource names, no legacy aliases, and fail-closed duplicate canonical keys;
@@ -222,14 +228,14 @@ The [Kubernetes tool specifications](../kubernetes/README.md) define locally imp
 Tests must cover:
 
 - MCP Skills, typed action schemas, optional jq-compatible filters, action separation, and exact MCP annotations;
-- the global `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` requirement for `/mcp`, automatic Waltr requests, and historical-grant reauthorization;
-- proof that the entire global scope set gates every tool and does not enforce per-action access;
+- exact scopes per grant, scoped discovery and authorization before dispatch through either tool name;
+- fleet, cluster and namespace restrictions, explicit Pod-log access and admin-only writes;
 - a unique one-through-32 cluster catalog, exact cluster selection, and initial Pantheon and Romulus entries;
 - rejection of caller-controlled executables, kubeconfigs, contexts, API servers, arguments, verbs, resources, API paths, selectors, and output templates;
 - `cluster_list`, `capability_list`, `resource_list`, `resource_get`, and `pod_logs` validation and normalized output, including schema-visible namespace requirements and disjoint kind subsets;
 - every approved built-in and fixed platform resource kind, API mapping, namespaced rule, and unsupported capability result;
 - exact label maps with at most eight entries and rejection of arbitrary selector syntax;
-- five-page, 500-inspected, and 100-returned list ceilings with separate source, result, and aggregate truncation fields;
+- bounded list windows, scoped continuation and separate source, result, and aggregate truncation fields;
 - conditions capped at 20, Event messages capped at 1,024 UTF-8 bytes each, and Event text capped at 32 KiB per result;
 - Pod UID and safe init, application, and ephemeral container lifecycle states capped at 32 total, including current and last termination fields and omission of unsafe container details;
 - exact Pod-log identity preflight and postflight replacement detection, current and previous instances, fixed paths and server-owned parameters, 1,000-line and 262,144-byte ceilings, timestamps, UTF-8 safety, truncation, known-secret and static kubeconfig-token redaction, and safe failures;
@@ -257,7 +263,7 @@ The [Ceph Dashboard specifications](../ceph/README.md) define locally implemente
 Local runtime tests cover:
 
 - MCP Skills, typed schemas, jq-compatible filters, action separation, and exact MCP annotations for all ten query and five exec actions;
-- proof that the global OAuth boundary grants both Ceph tools to every authenticated MCP principal and has no per-tool enforcement;
+- rejection of native Ceph access for foreground readers;
 - exact `pantheon` and `romulus` selection with fixed HTTPS origins and dedicated credentials that callers cannot choose or observe;
 - rejection of arbitrary commands, routes, paths, methods, headers, bodies, force, retries, OSD `lost`, OSD `up`, and every deferred action;
 - bounded concurrency, deadlines, response reads, normalized allowlists, stable ordering, explicit list truncation, safe errors, cancellation, and secret-free output and telemetry;

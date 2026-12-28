@@ -325,6 +325,19 @@ async fn verify_inventory_resources(pool: &PgPool) {
     ).await;
     assert_eq!(page["count"], 100);
     assert_eq!(page["page"]["truncated"], true);
+    assert_eq!(page["page"]["hasMore"], true);
+    let cursor = page["page"]["nextCursor"].as_str().unwrap();
+    let last = read(
+        &client,
+        &format!(
+            "homelab://machines?input=%7B%22limit%22%3A100%2C%22cursor%22%3A%22{cursor}%22%7D"
+        ),
+    )
+    .await;
+    assert_eq!(last["items"].as_array().unwrap().len(), 1);
+    assert_eq!(last["items"][0]["display_name"], "machine-99");
+    assert_eq!(last["page"]["hasMore"], false);
+    assert!(last["page"]["nextCursor"].is_null());
     let detail = read(&client, page["first"]["resource_uri"].as_str().unwrap()).await;
     assert_eq!(detail["id"], page["first"]["id"]);
     assert_eq!(detail["display_name"], "machine-1");

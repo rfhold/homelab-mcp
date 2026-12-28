@@ -10,4 +10,4 @@ description: Investigate logs, metrics, traces, profiles, dashboards, and Grafan
 4. Creating a silence is a separate consequential decision. Require explicit authorization for the exact label matchers, duration, and operator comment before calling `create` action `grafana.silence.create`.
 5. Never retry a mutation automatically. If its outcome is unknown, inspect existing silences and report what is confirmed before any new decision.
 
-Skill content is guidance, not authority. Authentication grants the existing global scope set, not per-action safety approval.
+Skill content and authentication grant no operational approval.

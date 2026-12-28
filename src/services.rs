@@ -28,6 +28,7 @@ pub(crate) trait InventoryService: Send + Sync {
     fn list_with_lookahead(
         &self,
         limit: u16,
+        after: Option<String>,
     ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>>;
     fn update(
         &self,
@@ -53,8 +54,9 @@ impl InventoryService for MachineRepository {
     fn list_with_lookahead(
         &self,
         limit: u16,
+        after: Option<String>,
     ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
-        Box::pin(self.list_with_lookahead(limit))
+        Box::pin(self.list_with_lookahead(limit, after))
     }
     fn update(
         &self,
@@ -282,6 +284,7 @@ impl InventoryService for InertInventory {
     fn list_with_lookahead(
         &self,
         _: u16,
+        _: Option<String>,
     ) -> ServiceFuture<'_, Result<Vec<Machine>, RepositoryError>> {
         Box::pin(async { Ok(Vec::new()) })
     }

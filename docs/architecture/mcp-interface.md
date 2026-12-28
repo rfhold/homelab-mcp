@@ -2,7 +2,7 @@
 
 ## Discovery And Reads
 
-Discover 17 fixed resources with `resources/list` and 62 templates with `resources/templates/list`. Use `resources/read` for catalogs, live snapshots, and [alert history](alert-events.md). The server rejects former list, get, and run status actions. Clients must switch to the resource routes below. No aliases or generated help actions remain.
+Discover authorized resources with `resources/list` and `resources/templates/list`. Administrators see 17 fixed resources and 62 templates. Prefer `resources/read` for catalogs, live snapshots, exact items, and [alert history](alert-events.md). Former list, get and run status actions remain unavailable.
 
 | Fixed URI | Content |
 | --- | --- |
@@ -40,7 +40,18 @@ Every route has a `{?input,filter}` template. Template descriptions contain JSON
 
 Follow `resource_uri` and related links before a tool call. For example, follow `capabilities_uri` and `namespaces_uri` to select an approved Kubernetes kind and namespace. Tekton repository IDs use `owner/repo`. Workflow IDs include the revision digest. Exact reads repeat upstream authorization and validation. Mutable objects can disappear between reads. Links grant no mutation authority.
 
-Collections include `observedAt`, `items`, and `page` alongside integration fields. `page.truncated` signals omissions. `page.hasMore` means the server offers a continuation. Dashboards expose `next_uri` for the next page. Event pages expose `page.nextCursor`. Other snapshots return a null cursor. Narrow the input when a snapshot omits results without a continuation. Check Tekton `partial_failures` separately.
+Collections include `observedAt`, `items`, and `page` alongside integration fields. `page.truncated` signals omissions. `page.hasMore` means the server offers a continuation. Dashboards expose `next_uri`. Kubernetes lists and machines accept `page.nextCursor` as `input.cursor` with the same grant, template, path identities, label selectors and limit. The server seals continuation tokens with a process-local key. Restart after a server change, invalid cursor or upstream expiry. Machine pages follow the unique display name in ascending order; concurrent renames may move an item between pages. Kubernetes uses upstream continuation and sorts each page independently. A `uri_limit` boundary means the next request would exceed the URI bound. Narrow incomplete lists that lack a continuation. Check Tekton `partial_failures` separately.
+
+Event history uses `page.nextCursor` even on empty pages. Status inventory and search retain their separate `result.next_cursor` and `cursor_reset` contract. For metrics, use the returned Grafana window, step and gap metadata. Null `retention_seconds` means the upstream retention is unknown. Observed alert history exposes journal source, transition resolution, fetch time, retention and coverage. A fresh snapshot cannot fill a historical gap.
+
+| Source | Time and resolution | Coverage limits |
+| --- | --- | --- |
+| Fleet overview and current alerts | Per-source `observed_at` and freshness state | Current snapshot only. Refetch after `status.changed` or reconnect. |
+| Kubernetes workload inventory | Generation and per-kind coverage. Only cluster and fleet readers and admins receive the index `observed_at`. | Current index only. A watch gap requires a new snapshot. Activity depends on upstream Event retention. |
+| Grafana series | Unix seconds for `start`, `end`, `step` and `fetched_at` | Check `coverage.has_gaps`, `possibly_truncated` and `state`. Pod names can span several UIDs. |
+| Alert journal | One entry per observed transition | At most 24 hours or 10,000 transitions. Short episodes can fall between polls. |
+| Grafana webhook | One event per accepted alert, timestamp at receipt | Check receiver status and `retentionDays`. An empty page alone cannot establish source availability. |
+| Tekton runs and tasks | `created_at`, `started_at` and `completed_at` from upstream objects; `observedAt` marks the read | Upstream object retention is unknown. Truncation and absent timestamps limit comparisons. No historical reconstruction after object removal. |
 
 Waltr clients default to 64 KiB per SSE line and 1 MiB per message. Event pages account for this limit. For large snapshots, request a smaller `limit` or use `filter` to project the fields you need. Clients expecting larger responses, such as rendered images, can set explicit bounds with `McpClient::connect_with_transport_limits`.
 
@@ -50,11 +61,11 @@ For example, read `homelab://grafana/dashboards?input=%7B%22limit%22%3A1%7D&filt
 
 The [cluster status](../status/README.md) and [Kubernetes workload](../kubernetes/spec/queries-resources.md) references list the additional templates. `alert.transition` reports observed status history; `grafana.alert` reports signed webhook deliveries.
 
-## Uniform Tools
+## Typed and grouped tools
 
-`tools/list` advertises four tools and 31 actions. Every tool accepts `action`, typed action-specific `input`, and optional jq-compatible `filter`. Public action names include a domain prefix.
+`tools/list` advertises up to 31 individually named tools and four grouped tools. Use a named tool in Code Mode with its typed arguments directly, such as `grafana.logql.query` with `{"query":"{job=\"example\"}","limit":10}`. The grouped equivalent is `query` with `{"action":"grafana.logql.query","input":{"query":"{job=\"example\"}","limit":10}}`. Grouped calls also accept an optional jq-compatible `filter`. Both forms share authorization, annotations, input validation and dispatch.
 
-Waltr advertises the input alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema and require input for typed actions.
+Grouped schemas advertise alternatives under `properties.input.anyOf`. Request-level `oneOf` branches correlate each action constant with its input schema.
 
 | Tool | Annotations |
 | --- | --- |
@@ -86,7 +97,7 @@ The [Kubernetes event contract](../kubernetes/spec/queries-resources.md#workload
 
 ## Safety And Ownership
 
-The same hosted authorization, complete global scope set, Origin checks, `ServerContext`, cancellation, progress reporting, concurrency limits, deadlines, output bounds, normalization, and redaction protect resources and tools. This routing change adds no per-action authorization and does not resolve existing production authorization blockers.
+The same [grant policy](access-authentication.md#grant-configuration), Origin checks, cancellation, concurrency limits, deadlines, output bounds, normalization and redaction protect resources and tools. Callers must discover authorized operations for each connection. A grouped tool is hidden when none of its actions are available.
 
 Read or discovery intent does not authorize mutations. Every consequential action requires an explicit exact-target decision. Ceph destroy and purge retain explicit confirmation and a fresh same-call safe-to-destroy check. Tekton cancellation retains its resourceVersion guard. Machine connection updates preserve trust; host-key clearing and replacement remain separate explicit operations. Unknown outcomes require inspection rather than automatic retries. No raw Kubernetes or Grafana manifests, arbitrary commands, secrets, or writable resource documents are exposed.
 

@@ -351,6 +351,7 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
+ "serde",
  "wasm-bindgen",
  "windows-link",
 ]
@@ -1138,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "homelab-mcp"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "axum",

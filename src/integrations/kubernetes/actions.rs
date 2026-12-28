@@ -1111,7 +1111,7 @@ fn valid_identifier(value: &str, max: usize) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
 }
 
-pub(super) fn valid_catalog_name(value: &str) -> bool {
+pub(crate) fn valid_catalog_name(value: &str) -> bool {
     valid_identifier(value, 253)
 }
 
@@ -1119,7 +1119,7 @@ pub(super) fn valid_object_name(value: &str) -> bool {
     valid_dns_subdomain(value, 253)
 }
 
-pub(super) fn valid_namespace(value: &str) -> bool {
+pub(crate) fn valid_namespace(value: &str) -> bool {
     valid_dns_label(value)
 }
 

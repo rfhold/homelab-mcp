@@ -14,6 +14,8 @@ Consequential `execute` (restart, scale, suspend), `create` (trigger), and `dest
 | `kubernetes.cronjob_trigger` | Server generates the Job name from the exact CronJob. |
 | `kubernetes.pod_delete` | Ordinary exact Pod deletion; no force-delete or bulk selector. |
 
-Dry runs require explicit requests and grant no permission to mutate. Verify the exact object and related events after acceptance. Inspect unknown outcomes. Never retry mutations automatically. Tools take `action`, typed `input`, optional jq-compatible `filter`, and no help actions.
+For lists, pass `page.nextCursor` as `input.cursor` with unchanged criteria. Prefer a discovered log resource for an exact Pod tail. Call a named tool directly with typed arguments for other operations. Grouped calls accept `action`, `input` and optional `filter`.
+
+Dry runs require explicit requests and grant no permission to mutate. Verify the exact object and related events after acceptance. Inspect unknown outcomes. Never retry mutations automatically.
 
 Resource template descriptions supply input schemas. Resource parameters `input` (JSON object) and `filter` (jq expression) are percent-encoded query values; path identities must not also appear in input. Discover templates before constructing a URI.

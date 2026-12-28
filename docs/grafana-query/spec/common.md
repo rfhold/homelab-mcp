@@ -8,13 +8,13 @@ This document defines the canonical Grafana tool behavior. Local tests cover uni
 
 Grafana definitions, current alerts, and silences use resources. Signal queries and renders use `query`. Silence creation uses `create`. The [MCP interface](../../architecture/mcp-interface.md) owns public names, routes, links, and page metadata. Focused specifications describe the underlying integration fields. [Alert events](../../architecture/alert-events.md) cover signed notification history.
 
-Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
+Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. Both call forms share authorization, fixed upstream operations, cancellation, and bounds.
 
 For a successful semantic tool result, `filter` projects structured content directly, including arrays, scalars, and null without a wrapper. Text is synchronized to compact JSON, while images, `_meta`, and extensions remain intact. Without a filter, rendering retains its specialized text-plus-image result and silence creation retains its concise acknowledgment. Semantic `isError` results bypass filters. Resource projection uses the JSON-content rules in the uniform interface.
 
 ## Authorization and Destination
 
-The global set `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` gates every action on all resources and tools. There is no narrower Grafana enforcement, so every authorized principal can query, render images, and request silence creation.
+Direct Grafana resources, queries, renders and silence creation require an [administrator grant](../../architecture/access-authentication.md#grant-configuration). The status integration exposes selected summaries separately.
 
 All actions share one `GrafanaClient`, one configured Grafana origin, and one server-held Editor service-account token. The same credential reads dashboards, requests rendering, reads alerting state, and creates silences. The caller cannot choose the origin, token, API path, datasource, headers, or HTTP method.
 

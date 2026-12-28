@@ -3,6 +3,19 @@ use mcp::SkillCatalog;
 pub(super) fn catalog() -> mcp::Result<SkillCatalog> {
     SkillCatalog::new()
         .with_skill(
+            "homelab/inspect-workloads",
+            &[
+                (
+                    "SKILL.md",
+                    include_bytes!("../skills/inspect-workloads/SKILL.md"),
+                ),
+                (
+                    "references/actions.md",
+                    include_bytes!("../skills/inspect-workloads/references/actions.md"),
+                ),
+            ],
+        )?
+        .with_skill(
             "homelab/investigate-observability",
             &[
                 (

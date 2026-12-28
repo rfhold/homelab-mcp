@@ -519,6 +519,7 @@ pub(super) async fn read(
         "step": window.step,
         "fetched_at": Utc::now().timestamp(),
         "source": "grafana",
+        "retention_seconds": null,
         "state": state,
         "coverage": {
             "points_per_series": expected_points,

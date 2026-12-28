@@ -8,15 +8,13 @@ This document defines the locally implemented behavior. Rust and Pulumi tests pr
 
 Repository and workflow definitions, runs, status, and tasks use resources. Logs and waits use `query`. Dispatch, rerun, and cancel use `execute`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
-Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
+Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. Both call forms share authorization, fixed upstream operations, cancellation, and bounds.
 
 Successful unfiltered tool results retain complete normalized JSON in text and structured content, including repository, workflow, run/task identities and mutation acceptance details. Resource results preserve the same normalized relationships as JSON content.
 
 ## Authorization
 
-The global set `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` gates every action on resources and tools. No narrower Tekton read or mutation enforcement exists.
-
-This choice lets every current MCP principal dispatch workflows, rerun runs, and cancel active runs. Each caller must make an explicit user decision before an exec call.
+Tekton resources and tools require an [administrator grant](../../architecture/access-authentication.md#grant-configuration). Dispatch, rerun and cancellation each require an explicit user decision.
 
 ## Authority and Identity
 

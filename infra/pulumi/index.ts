@@ -61,6 +61,7 @@ const accessTokenTtl = config.require("mcpOAuthAccessTokenTtl");
 const refreshTokenTtl = config.require("mcpOAuthRefreshTokenTtl");
 const refreshFamilyTtl = config.require("mcpOAuthRefreshFamilyTtl");
 const codeTtl = config.require("mcpOAuthCodeTtl");
+const grants = config.getSecretObject<unknown[]>("mcpOAuthGrants");
 const mcpOAuthCimdTrustedPrivateOrigins = (
   config.getObject<string[]>("mcpOAuthCimdTrustedPrivateOrigins") ?? []
 ).map((origin) =>
@@ -882,6 +883,7 @@ const appSecret = new k8s.core.v1.Secret(
       HOMELAB_MCP_OIDC_SCOPES: "openid profile email",
       HOMELAB_MCP_OAUTH_ISSUER: mcpIssuer,
       HOMELAB_MCP_OAUTH_RESOURCE: mcpResource,
+      ...(grants ? { HOMELAB_MCP_OAUTH_GRANTS: grants.apply((value) => JSON.stringify(value)) } : {}),
       HOMELAB_MCP_OAUTH_REQUIRED_SCOPES:
         "mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run",
       HOMELAB_MCP_OAUTH_ACCESS_TOKEN_TTL: accessTokenTtl,
@@ -995,6 +997,11 @@ new k8s.apps.v1.Deployment(
           annotations: {
             "homelab-mcp.holdenitdown.net/wrapping-key-checksum":
               wrappingKeyChecksum,
+            ...(grants ? {
+              "homelab-mcp.holdenitdown.net/grants-checksum": grants.apply((value) =>
+                createHash("sha256").update(JSON.stringify(value)).digest("hex"),
+              ),
+            } : {}),
             "resource.opentelemetry.io/service.name": "homelab-mcp",
             "resource.opentelemetry.io/service.namespace": "homelab",
             "resource.opentelemetry.io/deployment.environment.name":

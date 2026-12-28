@@ -164,7 +164,12 @@ pub(crate) async fn read(
             .history(principal, &filter, input.cursor.as_deref(), limit)
             .await
             .map_err(|_| "alert history unavailable")?;
-        return serde_json::to_value(page).map_err(|_| "invalid alert history");
+        let mut history = serde_json::to_value(page).map_err(|_| "invalid alert history")?;
+        history["source"] = json!("observed_alert_journal");
+        history["resolution"] = json!("transition");
+        history["retention"] = json!({"seconds":86400,"transitions":10000});
+        history["fetched_at"] = json!(chrono::Utc::now().timestamp());
+        return Ok(history);
     }
     if let ["clusters", cluster, tail @ ..] = route {
         if !services.kubernetes.contains_cluster(cluster) {

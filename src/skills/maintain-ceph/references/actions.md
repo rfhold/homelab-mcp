@@ -24,6 +24,6 @@ Consequential `execute` (mark, reweight, scrub) and `destroy` (destroy, purge) r
 | `ceph.osd.scrub` | `kind`: normal or deep. |
 | `ceph.osd.destroy`, `ceph.osd.purge` | `confirmation`: `destroy osd.<osd_id> on <cluster>` or `purge osd.<osd_id> on <cluster>`, respectively. |
 
-Inspect health, flags, tasks, and the OSD before the explicit decision. Destructive actions run a fresh same-call server-side safety check; a client check is evidence, not a substitute or authority. Preserve the distinction between destroy and purge. After any unknown outcome inspect the OSD and tasks, and do not automatically repeat the mutation. No `flags.set` action exists. Tools take `action`, typed `input`, optional jq-compatible `filter`; there are no help actions.
+Inspect health, flags, tasks, and the OSD before the explicit decision. Destructive actions run a fresh same-call server-side safety check. A client check grants no authority. Preserve the distinction between destroy and purge. After any unknown outcome inspect the OSD and tasks, and do not automatically repeat the mutation. No `flags.set` action exists. Call a listed tool by its full name with typed fields. Grouped calls accept `action`, `input` and optional jq-compatible `filter`.
 
 Resource template descriptions supply input schemas. Resource parameters `input` (JSON object) and `filter` (jq expression) are percent-encoded query values; path identities must not also appear in input. Discover templates before constructing a URI.

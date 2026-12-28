@@ -8,15 +8,15 @@ This document defines locally implemented behavior. Rust runtime code, MCP regis
 
 Cluster catalogs and live snapshots use resources. Metrics and safety checks use `query`. Mark, reweight, and scrub use `execute`. OSD destruction and purge use `destroy`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
-Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
+Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. Both call forms share authorization, fixed upstream operations, cancellation, and bounds.
 
 The service constructs only fixed Ceph Dashboard API operations. Callers cannot provide origins, routes, paths, query strings, HTTP methods, headers, credentials, arbitrary bodies, Ceph commands, or CLI arguments.
 
 ## Authorization Risk
 
-The [global OAuth contract](../../architecture/access-authentication.md#protocol-boundary) requires `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` for the complete `/mcp` resource. It has no per-tool or per-action enforcement. No Ceph-specific OAuth scope separates reads from mutations.
+Native Ceph resources and actions require an [administrator grant](../../architecture/access-authentication.md#grant-configuration). Scoped storage summaries use the separate status integration.
 
-Every principal that passes the global `/mcp` authorization boundary can call Ceph resources, `query`, `execute`, and `destroy`. This grants every authenticated MCP principal authority to mark, reweight, scrub, destroy, and purge OSDs in either configured cluster. Preview uses each cluster's Rook-generated shared Dashboard administrator account, so the upstream credential has broader authority than the fixed MCP action catalog. This user-approved exception and the global authorization model are production blockers. Dedicated least-privilege Dashboard accounts remain required before production approval.
+Preview uses each cluster's Rook-generated shared Dashboard administrator account, so the upstream credential has broader authority than the fixed MCP action catalog. Dedicated least-privilege Dashboard accounts remain required before production approval.
 
 Every exec call requires an explicit user decision. Authentication alone does not authorize an operator or automated validation process to perform a particular live mutation.
 

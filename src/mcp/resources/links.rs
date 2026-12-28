@@ -83,6 +83,9 @@ fn enrich(route: Route, input: &Value, item: &mut Value) {
         | ClusterObject | Object => {
             if let (Some(kind), Some(name)) = (item["kind"].as_str(), item["name"].as_str()) {
                 let link = match item["namespace"].as_str() {
+                    Some(ns) if matches!(route, Workloads | Workload) => {
+                        Workload.link(&[cluster, ns, kind, name])
+                    }
                     Some(ns) => Object.link(&[cluster, ns, kind, name]),
                     None => ClusterObject.link(&[cluster, kind, name]),
                 };

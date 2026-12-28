@@ -2,7 +2,7 @@
 
 ## Shared Mutation Contract
 
-`execute` will advertise every action as non-read-only, destructive, non-idempotent, and open-world. The complete global set `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` gates all three actions. No Tekton-specific scope is enforced per action.
+`execute` and the named tools advertise every action as non-read-only, destructive, non-idempotent, and open-world. All three require [administrator access](common.md#authorization).
 
 Every call requires an explicit user decision. The service will make one upstream attempt and will never retry automatically.
 

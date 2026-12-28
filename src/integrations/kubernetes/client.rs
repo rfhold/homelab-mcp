@@ -453,17 +453,31 @@ impl KubernetesClient {
     async fn list_cancelled(
         &self,
         query: &ResourceQuery,
-        mut cancellation: Pin<&mut (dyn Future<Output = ()> + Send)>,
+        cancellation: Pin<&mut (dyn Future<Output = ()> + Send)>,
     ) -> Result<ResourceList, Error> {
+        self.list_window(query, MAX_INSPECTED, None, cancellation)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    pub(super) async fn list_window(
+        &self,
+        query: &ResourceQuery,
+        bound: usize,
+        mut continuation: Option<String>,
+        mut cancellation: Pin<&mut (dyn Future<Output = ()> + Send)>,
+    ) -> Result<(ResourceList, Option<String>), Error> {
+        if !query.is_valid() || query.name.is_some() || !(1..=MAX_INSPECTED).contains(&bound) {
+            return Err(Error::InvalidArguments);
+        }
         let base = object_path(query.kind, query.namespace.as_deref(), None)?;
         let selector = selector(&query.labels);
-        let mut continuation: Option<String> = None;
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<_> = continuation.iter().cloned().collect();
         let mut items = Vec::new();
         let mut pages = 0;
         let mut source_truncated = false;
         loop {
-            let remaining = MAX_INSPECTED - items.len();
+            let remaining = bound - items.len();
             if remaining == 0 {
                 source_truncated = continuation.is_some();
                 break;
@@ -513,6 +527,13 @@ impl KubernetesClient {
             .iter()
             .map(|item| normalize::resource(query.kind, item))
             .collect::<Result<Vec<_>, _>>()?;
+        if let Some(namespace) = query.namespace.as_deref()
+            && normalized
+                .iter()
+                .any(|row| row.namespace.as_deref() != Some(namespace))
+        {
+            return Err(Error::InvalidResponse);
+        }
         normalized.sort_by(|a, b| {
             a.namespace
                 .cmp(&b.namespace)
@@ -522,19 +543,22 @@ impl KubernetesClient {
         normalized.truncate(usize::from(query.limit));
         let aggregate_truncated =
             query.kind == ResourceKind::Event && normalize::bound_event_messages(&mut normalized);
-        Ok(ResourceList {
-            kind: query.kind,
-            metadata: ListMetadata {
-                pages: pages as u8,
-                inspected: inspected as u16,
-                returned: normalized.len() as u16,
-                source_truncated,
-                result_truncated,
-                aggregate_truncated,
-                truncated: source_truncated || result_truncated || aggregate_truncated,
+        Ok((
+            ResourceList {
+                kind: query.kind,
+                metadata: ListMetadata {
+                    pages: pages as u8,
+                    inspected: inspected as u16,
+                    returned: normalized.len() as u16,
+                    source_truncated,
+                    result_truncated,
+                    aggregate_truncated,
+                    truncated: source_truncated || result_truncated || aggregate_truncated,
+                },
+                items: normalized,
             },
-            items: normalized,
-        })
+            continuation,
+        ))
     }
 
     async fn raw_cancelled(

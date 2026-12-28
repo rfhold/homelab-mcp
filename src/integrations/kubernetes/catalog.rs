@@ -138,6 +138,27 @@ impl KubernetesCatalog {
             .await
     }
 
+    pub(crate) async fn page(
+        &self,
+        command: &QueryCommand,
+        continuation: Option<String>,
+        cancellation: impl Future<Output = ()> + Send,
+    ) -> Result<(QueryResult, Option<String>), Error> {
+        let QueryCommand::Resource { cluster, query } = command else {
+            return Err(Error::InvalidArguments);
+        };
+        let (rows, next) = self
+            .client(cluster)?
+            .list_window(
+                query,
+                usize::from(query.limit),
+                continuation,
+                Box::pin(cancellation).as_mut(),
+            )
+            .await?;
+        Ok((QueryResult::Resources(rows), next))
+    }
+
     pub async fn dispatch_cancelled(
         &self,
         command: &QueryCommand,

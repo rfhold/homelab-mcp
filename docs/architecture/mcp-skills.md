@@ -1,6 +1,6 @@
 # MCP Skills
 
-The authenticated server exposes four tools, 31 actions, and resources for catalogs, snapshots, and alert history. The [MCP interface](mcp-interface.md) owns the exact routes. Use `tools/list` for tool schemas and annotations. Use `resources/templates/list` for resource inputs and `events/list` for [alert subscriptions](alert-events.md). No generated help actions or compatibility aliases exist.
+The [MCP interface](mcp-interface.md) defines the authorized resource, tool and event catalogs. Discover templates before reads, use `tools/list` for typed actions and annotations, and check `events/list` for replay guarantees.
 
 ## Catalog
 
@@ -8,6 +8,7 @@ The authenticated server exposes four tools, 31 actions, and resources for catal
 
 | Skill | Tool domains |
 | --- | --- |
+| `inspect-workloads` | Read-only workload selection, pagination, identity checks and recovery after watch gaps. |
 | `investigate-observability` | Grafana query, render, and alert silences. |
 | `operate-pipelines` | Tekton inspection, dispatch, rerun, and cancellation. |
 | `operate-kubernetes` | Cluster and capability discovery, resource and log reads, exact-object changes. |
@@ -22,7 +23,7 @@ Assets are under `src`, which the Docker build copies and `.dockerignore` does n
 
 Skill discovery and content are guidance, not operational approval. The user's initial investigation intent permits bounded reads and discovery only. Consequential changes require an explicit decision naming exact objects and requested parameters. Skills distinguish resource discovery and live query tools from create, execute, and destroy actions. They forbid automatic mutation retries and require inspection when an outcome is unknown. They omit live service URLs, credentials, public host keys, inventories, and local bootstrap commands.
 
-The existing global required scope set remains `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`. The same transport authorization and Origin checks protect tools, skill discovery, and catalog resource reads. Waltr requires the entire set globally; this application does not enforce scopes per tool or action. Skill instructions do not repair or replace that limitation. Existing tool annotations, backend retry/error policies, hosted authorization, and deployed environments are unchanged.
+The [grant policy](access-authentication.md#grant-configuration) exposes only `inspect-workloads` to readers. Administrators see all six packages. The server enforces the same checks on lists, exact manifests and file reads, including direct requests for undiscovered URIs.
 
 ## Coverage
 

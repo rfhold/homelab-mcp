@@ -5,7 +5,7 @@ use std::{future::Future, sync::Arc, time::Duration};
 use axum::Router;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mcp::{
-    McpProtectedResourceMetadata, McpToolResult, OAuthAuthorizationServer, SkillCatalog,
+    McpProtectedResourceMetadata, McpToolResult, SkillCatalog,
     server::{
         ServerContext, ServerError, ServerResult, StreamableHttpAuthorization,
         StreamableHttpOptions,
@@ -16,18 +16,23 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
+pub(crate) mod access;
 mod kubernetes_events;
 mod resources;
 mod skills;
 mod status_events;
 mod tools;
 
+#[cfg(test)]
 fn streamable_http_router_with_options(
     handler: Arc<HomelabMcp>,
     options: StreamableHttpOptions,
 ) -> mcp::server::StreamableHttpRouter {
     mcp::server::streamable_http_router_with_options(
-        Arc::new(resources::ResourceHandler(handler)),
+        Arc::new(resources::ResourceHandler(
+            handler,
+            access::Policy::fixture(),
+        )),
         options,
     )
 }
@@ -226,7 +231,7 @@ impl Drop for ProgressHeartbeat {
 pub fn router(
     config: &OAuthConfig,
     services: Arc<Services>,
-    oauth: &OAuthAuthorizationServer,
+    oauth: &crate::oauth::OAuthRuntime,
 ) -> Result<Router, String> {
     let handler = Arc::new(HomelabMcp {
         services,
@@ -238,16 +243,23 @@ pub fn router(
         McpProtectedResourceMetadata::new(config.resource.clone(), [config.issuer.clone()])
             .with_scopes(required_scopes.clone())
             .with_resource_name("Homelab MCP");
-    let hosted = oauth.clone();
-    let authorization = StreamableHttpAuthorization::hosted(metadata, move |token, context| {
-        hosted.authorize_token(token, context)
+    let hosted = oauth.server.clone();
+    let grants = oauth.grants.clone();
+    let authorization = StreamableHttpAuthorization::hosted(metadata, move |token, mut context| {
+        let scopes = std::mem::replace(&mut context.required_scopes, vec!["mcp:use".to_owned()]);
+        let validated = hosted.authorize_token(token.clone(), context);
+        let grants = grants.clone();
+        Box::pin(async move { grants.bind(validated.await, &token, &scopes) })
     })
     .map_err(|_| "invalid MCP authorization configuration".to_owned())?
     .with_required_scopes(required_scopes);
     let options = StreamableHttpOptions::default()
         .without_root_protected_resource_metadata()
         .with_authorization(authorization);
-    Ok(streamable_http_router_with_options(handler, options))
+    Ok(mcp::server::streamable_http_router_with_options(
+        Arc::new(resources::ResourceHandler(handler, oauth.grants.clone())),
+        options,
+    ))
 }
 
 impl HomelabMcp {
@@ -846,17 +858,6 @@ impl HomelabMcp {
             .await
     }
 
-    /// List a bounded set of normalized resources of one approved kind.
-    async fn kubernetes_resources(
-        &self,
-        input: ResourceListInput,
-        context: ServerContext,
-    ) -> ServerResult<McpToolResult> {
-        let _progress_heartbeat = self.progress_heartbeat(&context);
-        self.dispatch_kubernetes_query(input.validate(), "resource", context.cancelled())
-            .await
-    }
-
     /// Get one exact normalized resource of an approved kind.
     async fn kubernetes_resource(
         &self,
@@ -1202,32 +1203,6 @@ impl HomelabMcp {
             Ok(output) => resources::links::ceph(output),
             Err(error) => ceph_tool_error(subject, error),
         }
-    }
-
-    /// List bounded machine inventory including explicit public host pins.
-    async fn machine_list(
-        &self,
-        input: MachineListInput,
-        context: ServerContext,
-    ) -> ServerResult<McpToolResult> {
-        let _progress_heartbeat = self.progress_heartbeat(&context);
-        if !(1..=100).contains(&input.limit) {
-            return Ok(invalid_machine_arguments());
-        }
-        let result = tokio::select! {
-            result = self.services.inventory.list_with_lookahead(input.limit) => result,
-            () = context.cancelled() => return Err(ServerError::internal("request cancelled")),
-        };
-        Ok(match result {
-            Ok(machines) => {
-                let limit = usize::from(input.limit);
-                let truncated = machines.len() > limit;
-                json_result(
-                    json!({"machines":machines.iter().take(limit).map(machine_json).collect::<Vec<_>>(), "truncated":truncated}),
-                )
-            }
-            Err(error) => inventory_tool_error(error),
-        })
     }
 
     /// Create one exact machine inventory record.
@@ -1819,10 +1794,15 @@ mod tests {
             .collect()
     }
 
+    mod access_contract;
     mod events;
     mod skills_contract;
 
     async fn post_mcp(endpoint: &str, body: Value) -> (StatusCode, Value) {
+        post_mcp_as(endpoint, body, None).await
+    }
+
+    async fn post_mcp_as(endpoint: &str, body: Value, token: Option<&str>) -> (StatusCode, Value) {
         let method = body["method"].as_str().unwrap();
         let mut request = Client::new()
             .post(endpoint)
@@ -1835,6 +1815,9 @@ mod tests {
         }
         if method == "resources/read" {
             request = request.header("mcp-name", body["params"]["uri"].as_str().unwrap());
+        }
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
         }
         let response = request.json(&body).send().await.unwrap();
         let status = response.status();
@@ -2571,8 +2554,8 @@ mod tests {
 
         let (_, listed) = post_mcp(&endpoint, request("tools/list", "list", json!({}))).await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
-        for tool in tools {
+        assert_eq!(tools.len(), 35);
+        for tool in &tools[..4] {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], tool["name"] == "query");
             for action in action_schemas(tool) {
@@ -2792,6 +2775,16 @@ mod tests {
         .await;
         assert_eq!(rendered["result"]["content"][1]["type"], "image");
         assert_eq!(rendered["result"]["content"][1]["mimeType"], "image/png");
+        let (_, named) = post_mcp(
+            &endpoint,
+            request(
+                "tools/call",
+                "named-render",
+                json!({"name":"grafana.render.dashboard","arguments":{"uid":"dash-1"}}),
+            ),
+        )
+        .await;
+        assert_eq!(named["result"], rendered["result"]);
         assert!(
             rendered["result"]["content"][1]["data"]
                 .as_str()

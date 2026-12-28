@@ -21,6 +21,6 @@ Read-only `query`: `grafana.render.dashboard` requires `uid`; `grafana.render.pa
 
 Consequential `create`: only `grafana.silence.create`, requiring 1-20 label `matchers` (name, operator, value), positive `duration_seconds` capped at seven days, and `comment` capped at 512 UTF-8 bytes. This suppresses notifications; inspection intent does not authorize it. Inspect alert instances and current silences before the explicit decision, then inspect silences after acceptance or an unknown outcome. Do not automatically repeat a POST.
 
-All tools take `action`, action-specific `input`, and optional jq-compatible `filter`. Filters select successful structured JSON directly and synchronize text; images and semantic errors remain intact. There are no help actions. Use the listed schema for exact fields; do not invent URLs or credentials.
+For live queries, call the listed tool by its full name with typed arguments, for example `grafana.logql.query` with `query` and `limit`. Grouped tools accept `action`, `input`, and optional jq-compatible `filter`. Filters select successful structured JSON and preserve images and semantic errors. Use only discovered fields.
 
 Resource template descriptions supply input schemas. Resource parameters `input` (JSON object) and `filter` (jq expression) are percent-encoded query values; path identities must not also appear in input. Discover templates before constructing a URI.

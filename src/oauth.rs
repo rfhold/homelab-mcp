@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use axum::response::IntoResponse as _;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -21,8 +21,10 @@ use crate::{
 };
 
 const READINESS_TIMEOUT: Duration = Duration::from_secs(2);
+mod grants;
 
 pub struct OAuthRuntime {
+    pub(crate) grants: crate::mcp::access::Policy,
     pub server: OAuthAuthorizationServer,
     pub oidc: OidcResourceOwnerAuthenticator,
     pool: PgPool,
@@ -73,13 +75,18 @@ pub async fn initialize(
     .map_err(|_| "failed to initialize OIDC resource-owner authentication".to_owned())?;
     let policy = authorization_server_policy(oauth)?;
 
+    let bound = grants::BoundStore::new(store.clone(), pool.clone(), oauth.grants.clone())
+        .await
+        .map_err(|_| "cannot initialize MCP grant policy".to_owned())?;
+    let grants = bound.policy.clone();
     let consent = Arc::new(AutoApproveConsent {
+        grants: grants.clone(),
         resource: oauth.resource.clone(),
         scopes: oauth.required_scopes.clone(),
     });
     let mut server = OAuthAuthorizationServer::new(
         policy,
-        store.clone(),
+        Arc::new(bound),
         Arc::new(oidc.clone()),
         consent,
         Arc::new(McpSystemOAuthClock),
@@ -115,7 +122,12 @@ pub async fn initialize(
     }
 
     initialize_signing_key(&pool, store.as_ref(), &server, &oauth.issuer).await?;
-    Ok(OAuthRuntime { server, oidc, pool })
+    Ok(OAuthRuntime {
+        server,
+        oidc,
+        pool,
+        grants,
+    })
 }
 
 fn authorization_server_policy(
@@ -244,17 +256,17 @@ impl McpOAuthEntropy for SystemEntropy {
 }
 
 struct AutoApproveConsent {
+    grants: crate::mcp::access::Policy,
     resource: String,
     scopes: Vec<String>,
 }
 
 impl OAuthConsentHandler for AutoApproveConsent {
     fn present(&self, model: OAuthConsentModel) -> BoxFuture<OAuthConsentPresentation> {
-        let expected = self.scopes.iter().collect::<HashSet<_>>();
-        let requested = model.requested_scopes.iter().collect::<HashSet<_>>();
         let approved = model.resource == self.resource
-            && model.requested_scopes.len() == self.scopes.len()
-            && requested == expected;
+            && self
+                .grants
+                .consent(&model.client_id, &model.requested_scopes, &self.scopes);
         Box::pin(async move {
             if approved {
                 OAuthConsentPresentation::Approved
@@ -277,6 +289,7 @@ mod tests {
 
     fn oauth_config(access_token_ttl: Duration) -> OAuthConfig {
         OAuthConfig {
+            grants: Default::default(),
             issuer: "https://mcp.example".to_owned(),
             resource: "https://mcp.example/mcp".to_owned(),
             required_scopes: vec!["mcp:use".to_owned()],
@@ -345,6 +358,7 @@ mod tests {
     #[tokio::test]
     async fn consent_only_approves_the_exact_resource_and_scope_set() {
         let consent = AutoApproveConsent {
+            grants: crate::mcp::access::Policy::admin_fixture(),
             resource: "https://mcp.example/mcp".to_owned(),
             scopes: [
                 "mcp:use",

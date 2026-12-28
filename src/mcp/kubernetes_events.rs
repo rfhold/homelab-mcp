@@ -66,7 +66,7 @@ pub(super) fn list(cursor: Option<String>) -> ServerResult<McpEventList> {
     Ok(McpEventList {
         events: vec![McpEventDefinition {
             name: NAME.into(),
-            description: Some("Workload change notices for one Kubernetes namespace or all namespaces in a cluster. Read a snapshot after a replay gap.".into()),
+            description: Some("Workload notices for an authorized namespace or cluster. Best-effort replay by grant, cluster, namespace and kinds. Read a fresh snapshot when truncated or after a gap.".into()),
             input_schema: mcp::progressive::json_schema_for::<WatchInput>().as_object().cloned(),
             payload_schema: mcp::progressive::json_schema_for::<
                 crate::integrations::kubernetes::ResourceChange,

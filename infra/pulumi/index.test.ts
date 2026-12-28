@@ -418,9 +418,14 @@ describe("configuration policy", () => {
         /^\s*homelab-mcp:mcpOAuthAccessTokenTtl: "259200"$/m,
       );
       assert.doesNotMatch(stack, /^\s*homelab-mcp:image:/m);
-      assert.doesNotMatch(
-        stack,
-        /(?:password|secret|privateKey|accessKeyId|GRAFANA_AUTH)\s*:/i,
+      const unprotected = stack.replace(
+        /^  homelab-mcp:(?:grafanaWebhookSecret|mcpOAuthGrants):\n    secure: \S+$/gm,
+        "",
+      );
+      assert.equal(
+        /(?:password|secret|privateKey|accessKeyId|GRAFANA_AUTH|mcpOAuthGrants)\s*:/i.test(unprotected),
+        false,
+        "sensitive stack configuration must use an approved encrypted key",
       );
       assert.match(
         stack,
@@ -1385,6 +1390,36 @@ describe("standalone resource topology", () => {
         import(`./index.ts?invalid-machine-ssh-egress=${Date.now()}`),
         /deployMachineSshEgressCidrs must contain valid IPv4 CIDRs/,
       );
+    } finally {
+      setAllConfig(baseConfig);
+    }
+  });
+
+  test("projects explicit grant policies only to the application Secret and rolls on change", async () => {
+    const baseConfig = allConfig();
+    const key = "homelab-mcp:mcpOAuthGrants";
+    const fixture = "fixture-operator";
+    const checksums = new Set<string>();
+    try {
+      await pulumi.runtime.setMocks(mocks, "homelab-mcp", "test", false);
+      for (const grants of [[], [{ principal: fixture }]]) {
+        setAllConfig({ ...baseConfig, [key]: JSON.stringify(grants) }, [key]);
+        const start = resources.length;
+        await import(`./index.ts?grants=${grants.length}`);
+        await pulumi.runtime.disconnect();
+        assert.equal(environment().HOMELAB_MCP_OAUTH_GRANTS, JSON.stringify(grants));
+        const deploy = resource("kubernetes:apps/v1:Deployment", "homelab-mcp");
+        const spec = unwrapSecrets(deploy.inputs.spec) as any;
+        const checksum = spec.template.metadata.annotations["homelab-mcp.holdenitdown.net/grants-checksum"];
+        assert.match(checksum, /^[a-f0-9]{64}$/);
+        checksums.add(checksum);
+        for (const entry of resources.slice(start)) {
+          if (entry.name !== "homelab-mcp-app") {
+            assert.equal(JSON.stringify(entry.inputs).includes(fixture), false);
+          }
+        }
+      }
+      assert.equal(checksums.size, 2);
     } finally {
       setAllConfig(baseConfig);
     }

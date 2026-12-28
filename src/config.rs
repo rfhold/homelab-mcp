@@ -12,7 +12,7 @@ use serde::Deserialize;
 use url::Url;
 
 const PREFIX: &str = "HOMELAB_MCP_";
-const REQUIRED_OAUTH_SCOPES: [&str; 8] = [
+pub(crate) const REQUIRED_OAUTH_SCOPES: [&str; 8] = [
     "mcp:use",
     "kubernetes:read",
     "kubernetes:write",
@@ -76,6 +76,7 @@ pub struct OidcConfig {
 
 #[derive(Clone)]
 pub struct OAuthConfig {
+    pub(crate) grants: crate::mcp::access::Policy,
     pub issuer: String,
     pub resource: String,
     pub required_scopes: Vec<String>,
@@ -223,6 +224,10 @@ impl Config {
                     .collect(),
             },
             oauth: OAuthConfig {
+                grants: crate::mcp::access::Policy::parse(
+                    optional_setting("OAUTH_GRANTS")?.as_deref(),
+                    &required("DEPLOYMENT_ENVIRONMENT")?,
+                )?,
                 issuer: required("OAUTH_ISSUER")?,
                 resource: required("OAUTH_RESOURCE")?,
                 required_scopes: parse_required_scopes(&required("OAUTH_REQUIRED_SCOPES")?)?,
@@ -774,6 +779,7 @@ mod tests {
                 ],
             },
             oauth: OAuthConfig {
+                grants: Default::default(),
                 issuer: "https://mcp.example/oauth".to_owned(),
                 resource: "https://mcp.example/mcp".to_owned(),
                 required_scopes: vec!["other:scope".to_owned()],

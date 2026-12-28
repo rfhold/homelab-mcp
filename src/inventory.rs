@@ -170,24 +170,31 @@ impl MachineRepository {
 
     pub async fn list(&self, limit: u16) -> Result<Vec<Machine>, RepositoryError> {
         validate_list_limit(limit)?;
-        self.list_rows(limit).await
+        self.list_rows(limit, None).await
     }
 
     pub(crate) async fn list_with_lookahead(
         &self,
         limit: u16,
+        after: Option<String>,
     ) -> Result<Vec<Machine>, RepositoryError> {
         validate_list_limit(limit)?;
-        self.list_rows(limit + 1).await
+        self.list_rows(limit + 1, after).await
     }
 
-    async fn list_rows(&self, limit: u16) -> Result<Vec<Machine>, RepositoryError> {
+    async fn list_rows(
+        &self,
+        limit: u16,
+        after: Option<String>,
+    ) -> Result<Vec<Machine>, RepositoryError> {
         sqlx::query_as::<_, MachineRow>(
             "SELECT id, display_name, ssh_host, ssh_port, ssh_username, \
              pinned_host_public_key, created_at, updated_at \
-             FROM homelab.machines ORDER BY display_name ASC, id ASC LIMIT $1",
+             FROM homelab.machines WHERE $2::text IS NULL OR display_name > $2 \
+             ORDER BY display_name ASC, id ASC LIMIT $1",
         )
         .bind(i64::from(limit))
+        .bind(after)
         .fetch_all(&self.pool)
         .await
         .map(|rows| rows.into_iter().map(machine_from_row).collect())

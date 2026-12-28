@@ -1,6 +1,6 @@
 # Grafana alert events
 
-Grafana sends grouped notifications to `POST /webhooks/grafana/alerts`. PostgreSQL retains one event per distinct normalized alert. MCP clients can replay the same history by stream or resource. The [global OAuth and Origin checks](access-authentication.md) cover every MCP read and stream. The webhook authenticates Grafana separately.
+Grafana sends grouped notifications to `POST /webhooks/grafana/alerts`. PostgreSQL retains one event per distinct normalized alert. [Administrators](access-authentication.md#grant-configuration) can replay this history by stream or resource. The webhook authenticates Grafana separately.
 
 ## Contact point
 
@@ -55,7 +55,7 @@ Each replica admits up to 64 streams. The server bounds each send to five second
 
 ## Poll
 
-Clients without the extension can read `homelab://events` from the oldest retained position. To start live, take `latestCursor` from `homelab://events/status`. Pass the cursor in the percent-encoded JSON `input` parameter:
+Clients without the extension can read `homelab://events` from the oldest retained position. To start live without a filter, take `latestCursor` from `homelab://events/status`. Explicit administrator grants bind polling and stream cursors to the same grant and exact status and labels. Detail and status cursors use the empty filter. Legacy grants retain the earlier position format. Restart with the intended filter on grant changes. Pass the cursor in the percent-encoded JSON `input` parameter:
 
 ```text
 homelab://events?input=%7B%22limit%22%3A10%2C%22status%22%3A%22firing%22%7D

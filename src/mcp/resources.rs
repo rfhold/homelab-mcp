@@ -1,3 +1,4 @@
+use super::access::{Access, Policy, denied};
 use super::*;
 use mcp::progressive::{
     action_resource_definition, action_resource_template_definition, json_schema_for,
@@ -8,11 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(super) mod links;
+mod page;
 #[cfg(test)]
 mod tests;
 mod uri;
 
-pub(super) struct ResourceHandler(pub Arc<HomelabMcp>);
+pub(super) struct ResourceHandler(pub Arc<HomelabMcp>, pub Policy);
 
 struct Resource {
     route: Route,
@@ -79,14 +81,14 @@ registry! {
     PodRelations, "status/clusters/{cluster}/objects/pod/{namespace}/{pod}/relations", "Verified Pod service and claim references", "Verified Pod service and claim references.", crate::status::InventoryObjectInput;
     ClusterSearch, "status/clusters/{cluster}/search", "Paginated cluster workload search", "Paginated cluster workload search.", crate::status::InventoryPageInput;
     ClusterWorkloads, "kubernetes/clusters/{cluster}/workloads/{kind}", "Kubernetes workloads across namespaces", "Bounded cluster-wide workload snapshot.", ClusterSnapshotInput;
-    Workloads, "kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}", "Kubernetes workloads", "Bounded workload snapshot.", ResourceListInput => kubernetes_resources;
+    Workloads, "kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}", "Kubernetes workloads", "Bounded workload snapshot.", ResourceListInput;
     Workload, "kubernetes/clusters/{cluster}/namespaces/{namespace}/workloads/{kind}/{name}", "Kubernetes workload", "One normalized workload or Pod.", ResourceGetInput => kubernetes_resource;
     Clusters, "kubernetes/clusters", "Kubernetes clusters", "Configured clusters.", ClusterListInput => kubernetes_clusters;
     Capabilities, "kubernetes/capabilities/{cluster}", "Kubernetes capabilities", "Supported kinds for a configured cluster.", CapabilityListInput => kubernetes_capabilities;
-    Namespaces, "kubernetes/clusters/{cluster}/namespaces", "Kubernetes namespaces", "Namespaces in a configured cluster.", ResourceListInput => kubernetes_resources;
-    ClusterObjects, "kubernetes/clusters/{cluster}/resources/{kind}", "Kubernetes cluster resources", "List an approved cluster-scoped kind.", ResourceListInput => kubernetes_resources;
+    Namespaces, "kubernetes/clusters/{cluster}/namespaces", "Kubernetes namespaces", "Namespaces in a configured cluster.", ResourceListInput;
+    ClusterObjects, "kubernetes/clusters/{cluster}/resources/{kind}", "Kubernetes cluster resources", "List an approved cluster-scoped kind.", ResourceListInput;
     ClusterObject, "kubernetes/clusters/{cluster}/resources/{kind}/{name}", "Kubernetes cluster resource", "Read one cluster-scoped object.", ResourceGetInput => kubernetes_resource;
-    Objects, "kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}", "Kubernetes namespaced resources", "List an approved namespaced kind.", ResourceListInput => kubernetes_resources;
+    Objects, "kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}", "Kubernetes namespaced resources", "List an approved namespaced kind.", ResourceListInput;
     Object, "kubernetes/clusters/{cluster}/namespaces/{namespace}/resources/{kind}/{name}", "Kubernetes namespaced resource", "Read one namespaced object.", ResourceGetInput => kubernetes_resource;
     Ceph, "ceph/clusters", "Ceph clusters", "Configured Ceph Dashboard clusters.", CephClusterListInput => ceph_clusters;
     Status, "ceph/clusters/{cluster}/status", "Ceph status", "Cluster health status and checks.", CephStatusGetInput => ceph_status;
@@ -115,7 +117,7 @@ registry! {
     Run, "tekton/runs/{run_id}", "Tekton run", "Owned PipelineRun by encoded namespace%2Fname.", RunGetInput => tekton_run;
     RunStatus, "tekton/runs/{run_id}/status", "Tekton run status", "Status and failed tasks by encoded namespace%2Fname.", RunStatusInput => tekton_run_status;
     Tasks, "tekton/runs/{run_id}/tasks", "Tekton tasks", "Owned tasks by encoded PipelineRun namespace%2Fname.", TaskListInput => tekton_tasks;
-    Machines, "machines", "Machines", "Machine inventory and public host-trust status.", MachineListInput => machine_list;
+    Machines, "machines", "Machines", "Machine inventory and public host-trust status.", MachineListInput;
     Machine, "machines/{id}", "Machine", "Machine by UUID.", Empty;
     Deploys, "deploys", "Deploys", "Approved deploy definitions.", DeployListInput => deploy_list;
     Deploy, "deploys/{name}", "Deploy", "Approved deploy by catalog ID.", Empty;
@@ -125,9 +127,118 @@ registry! {
     Webhook, "grafana/webhook/status", "Grafana webhook status", "Alert receiver status.", Empty;
 }
 
+const WORKLOAD_SKILL: &str = "skill://homelab/inspect-workloads/SKILL.md";
+const WORKLOAD_REFERENCE: &str = "skill://homelab/inspect-workloads/references/actions.md";
+
+impl Access {
+    fn visible(&self, route: Route) -> bool {
+        use Route::*;
+        match route {
+            Clusters | Workloads | Workload | StatusWorkloads | StatusObject | ClusterSearch => {
+                true
+            }
+            FleetStatus | CurrentAlerts | ObservedAlerts | AlertEpisode => self.fleet(),
+            PodLogTail => self.logs(),
+            ClusterNodes | ClusterNode | ClusterSeries | ClusterActivity | ClusterTraffic
+            | TrafficItem | ClusterStorage | StorageItem | PodRelations | ClusterWorkloads
+            | Capabilities | Namespaces | ClusterObjects | ClusterObject | Objects | Object => {
+                self.namespace().is_none()
+            }
+            _ => self.admin(),
+        }
+    }
+
+    fn status_target(&self, path: &[&str], input: &Value) -> ServerResult<()> {
+        if let ["clusters", cluster, tail @ ..] = path {
+            let namespace = match tail {
+                ["objects", _, ns, ..] | ["pods", ns, ..] => Some(*ns),
+                _ => input["namespace"].as_str(),
+            };
+            self.target(Some(cluster), namespace)?;
+            if let Some(selection) = input.get("selection").filter(|v| !v.is_null()) {
+                self.target(Some(cluster), selection["namespace"].as_str())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn project(&self, route: Route, value: &mut Value) {
+        if self.admin() {
+            return;
+        }
+        if route == Route::Clusters {
+            let mut items = value["items"].take();
+            if let Some(rows) = items.as_array_mut() {
+                rows.retain(|row| self.cluster().is_none_or(|cluster| row["name"] == cluster));
+                for row in rows.iter_mut() {
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.remove("context");
+                        if let Some(namespace) = self.namespace() {
+                            fields.remove("capabilities_uri");
+                            fields.remove("namespaces_uri");
+                            fields.insert("namespace".into(), json!(namespace));
+                        }
+                    }
+                }
+                value["result"]["metadata"]["inspected"] = json!(rows.len());
+                value["result"]["metadata"]["returned"] = json!(rows.len());
+            }
+            value["result"]["clusters"] = items.clone();
+            value["items"] = items;
+        }
+        if self.namespace().is_some() {
+            if let Some(fields) = value["result"].as_object_mut() {
+                fields.remove("observed_at");
+            }
+            let Some(coverage) = value["result"].get_mut("coverage") else {
+                return;
+            };
+            let prune = |entry: &mut Value| {
+                if let Some(fields) = entry.as_object_mut() {
+                    fields.remove("indexed");
+                    fields.remove("revision");
+                    fields.remove("observed_at");
+                }
+            };
+            if let Some(rows) = coverage.as_array_mut() {
+                rows.iter_mut().for_each(prune);
+            } else {
+                prune(coverage);
+            }
+        }
+    }
+}
+
 impl ServerHandler for ResourceHandler {
-    fn skill_catalog(&self) -> Option<Arc<SkillCatalog>> {
-        Some(Arc::clone(&self.0.catalog))
+    fn list_skills(
+        &self,
+        cursor: Option<String>,
+        context: ServerContext,
+    ) -> BoxFuture<ServerResult<mcp::McpSkillList>> {
+        let access = self.1.resolve(&context);
+        let catalog = Arc::clone(&self.0.catalog);
+        Box::pin(async move {
+            let admin = access?.admin();
+            let mut list = catalog.list(cursor)?;
+            if !admin {
+                list.skills.retain(|skill| skill.uri == WORKLOAD_SKILL);
+            }
+            Ok(list)
+        })
+    }
+    fn get_skill(
+        &self,
+        uri: String,
+        context: ServerContext,
+    ) -> BoxFuture<ServerResult<mcp::McpSkillResult>> {
+        let access = self.1.resolve(&context);
+        let catalog = Arc::clone(&self.0.catalog);
+        Box::pin(async move {
+            if !access?.admin() && uri != WORKLOAD_SKILL {
+                return Err(denied());
+            }
+            catalog.get(&uri)
+        })
     }
     fn server_info(&self) -> ServerInfo {
         ServerInfo::new("homelab-mcp", env!("CARGO_PKG_VERSION"))
@@ -141,17 +252,20 @@ impl ServerHandler for ResourceHandler {
             .events()
     }
     fn instructions(&self) -> Option<String> {
-        Some("Discover catalogs and snapshots with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter. Follow resource_uri links. Discover and stream Grafana, Kubernetes and status changes with events/list and events/stream. Poll Grafana webhook history at homelab://events. Use query for signals, renders, logs, run waits, Ceph metrics and safety checks. Mutations use create, execute or destroy.".into())
+        Some("Discover authorized resources and inputs with resources/list and resources/templates/list. Read homelab:// resources with optional percent-encoded JSON input and jq filter. Follow resource_uri links. Check tools/list and events/list for permitted actions and delivery guarantees.".into())
     }
     fn list_events(
         &self,
         cursor: Option<String>,
-        _: ServerContext,
+        context: ServerContext,
     ) -> BoxFuture<ServerResult<mcp::McpEventList>> {
+        let access = self.1.resolve(&context);
         Box::pin(async move {
+            let access = access?;
             let mut list = super::kubernetes_events::list(cursor)?;
             list.events.extend(super::status_events::definitions());
             list.events.extend(crate::events::list(None)?.events);
+            list.events.retain(|event| access.event(&event.name));
             Ok(list)
         })
     }
@@ -160,6 +274,22 @@ impl ServerHandler for ResourceHandler {
         request: mcp::McpEventStreamRequest,
         context: ServerContext,
     ) -> BoxFuture<ServerResult<()>> {
+        let allowed = self.1.resolve(&context).and_then(|access| {
+            if !access.event(&request.name) {
+                return Err(denied());
+            }
+            if request.name == "kubernetes.resource.changed" {
+                let args = request.arguments.as_ref().ok_or_else(denied)?;
+                access.target(
+                    args.get("cluster").and_then(Value::as_str),
+                    args.get("namespace").and_then(Value::as_str),
+                )?;
+            }
+            Ok(())
+        });
+        if let Err(error) = allowed {
+            return Box::pin(async move { Err(error) });
+        }
         if request.name == "grafana.alert" {
             return self.0.services.events.clone().stream(request, context);
         }
@@ -186,11 +316,12 @@ impl ServerHandler for ResourceHandler {
     fn list_tools(
         &self,
         cursor: Option<String>,
-        _: ServerContext,
+        context: ServerContext,
     ) -> BoxFuture<ServerResult<McpToolList>> {
+        let access = self.1.resolve(&context);
         Box::pin(async move {
             reject_cursor(cursor)?;
-            Ok(super::tools::list())
+            Ok(super::tools::list(&access?))
         })
     }
     fn call_tool(
@@ -198,19 +329,23 @@ impl ServerHandler for ResourceHandler {
         call: McpToolCall,
         context: ServerContext,
     ) -> BoxFuture<ServerResult<McpToolResult>> {
-        super::tools::call(Arc::clone(&self.0), call, context)
+        let access = self.1.resolve(&context);
+        let handler = self.0.clone();
+        Box::pin(async move { super::tools::call(handler, call, context, access?).await })
     }
     fn list_resources(
         &self,
         cursor: Option<String>,
-        _: ServerContext,
+        context: ServerContext,
     ) -> BoxFuture<ServerResult<McpResourceList>> {
+        let access = self.1.resolve(&context);
         Box::pin(async move {
+            let access = access?;
             reject_cursor(cursor)?;
             Ok(McpResourceList {
                 resources: RESOURCES
                     .iter()
-                    .filter(|r| !r.uri.contains('{'))
+                    .filter(|r| !r.uri.contains('{') && access.visible(r.route))
                     .map(|r| action_resource_definition(r.uri, r.name, r.description))
                     .collect(),
                 next_cursor: None,
@@ -220,12 +355,14 @@ impl ServerHandler for ResourceHandler {
     fn list_resource_templates(
         &self,
         cursor: Option<String>,
-        _: ServerContext,
+        context: ServerContext,
     ) -> BoxFuture<ServerResult<McpResourceTemplateList>> {
+        let access = self.1.resolve(&context);
         Box::pin(async move {
+            let access = access?;
             reject_cursor(cursor)?;
             Ok(McpResourceTemplateList {
-                resource_templates: RESOURCES.iter().map(|r| {
+                resource_templates: RESOURCES.iter().filter(|r| access.visible(r.route)).map(|r| {
                     let description = format!("{} Percent-encode path segments, JSON input and optional jq filter. Omit path identities from input. Input schema: {}", r.description, r.input_schema());
                     action_resource_template_definition(&format!("{}{{?input,filter}}", r.uri), r.name, &description)
                 }).collect(),
@@ -239,12 +376,22 @@ impl ServerHandler for ResourceHandler {
         context: ServerContext,
     ) -> BoxFuture<ServerResult<McpResourceResult>> {
         let handler = self.0.clone();
+        let access = self.1.resolve(&context);
         Box::pin(async move {
-            if let Some(result) = handler.catalog.read(&uri) {
-                return Ok(result);
+            let access = access?;
+            if uri.starts_with("skill:") {
+                if !access.admin() && !matches!(uri.as_str(), WORKLOAD_SKILL | WORKLOAD_REFERENCE) {
+                    return Err(denied());
+                }
+                if let Some(result) = handler.catalog.read(&uri) {
+                    return Ok(result);
+                }
             }
             let (resource, input, filter) = uri::parse(&uri)?;
-            let value = if resource.uri.starts_with("homelab://status/") {
+            if !access.visible(resource.route) {
+                return Err(denied());
+            }
+            let mut value = if resource.uri.starts_with("homelab://status/") {
                 let principal = context
                     .authorization()
                     .map(|auth| auth.principal_id.as_str())
@@ -259,14 +406,19 @@ impl ServerHandler for ResourceHandler {
                     .map(uri::status_identity)
                     .collect::<ServerResult<Vec<_>>>()?;
                 let parts: Vec<_> = parts.iter().map(|part| part.as_ref()).collect();
+                access.status_target(&parts, &input)?;
                 tokio::select! {
                     () = context.cancelled() => return Err(ServerError::internal("status read cancelled")),
                     result = crate::status::read(&handler.services, &parts, input, principal) =>
                         json!({"result":result.map_err(ServerError::invalid_params)?}),
                 }
             } else {
+                if resource.route != Route::Clusters {
+                    access.target(input["cluster"].as_str(), input["namespace"].as_str())?;
+                }
                 resource.read(&handler, input, context).await?
             };
+            access.project(resource.route, &mut value);
             let projected = mcp::progressive::tool_result(value, filter.as_deref())?;
             mcp::progressive::action_resource_result(uri, projected)
         })
@@ -304,7 +456,7 @@ impl Resource {
     async fn detail(
         &self,
         handler: &HomelabMcp,
-        mut input: Value,
+        input: Value,
         context: ServerContext,
     ) -> ServerResult<Value> {
         use Route::*;
@@ -313,28 +465,9 @@ impl Resource {
         let field = |key: &str| input[key].as_str().expect("bound identity");
         let missing = || ServerError::resource_not_found(self.uri);
         let mut value = match self.route {
-            ClusterWorkloads => {
-                let kind: super::kubernetes_events::WorkloadKind = decode(input["kind"].clone())?;
-                let cluster = field("cluster").to_owned();
-                let fields = input.as_object_mut().expect("bound input object");
-                fields.remove("kind");
-                fields.remove("cluster");
-                let ClusterSnapshotInput { limit } = decode(input.clone())?;
-                let query =
-                    crate::integrations::kubernetes::actions::ResourceQuery::cluster_workloads(
-                        cluster.clone(),
-                        kind.into(),
-                        limit,
-                    );
-                input["cluster"] = json!(cluster);
-                unpack(
-                    handler
-                        .dispatch_kubernetes_query(query, "resource", context.cancelled())
-                        .await?,
-                )?
-            }
+            route if route.paged() => return self.page(services, input, &context).await,
             Events | Event | EventStatus | Webhook => {
-                return services.events.read(self.uri, input).await;
+                return services.events.read(self.uri, input, &context).await;
             }
             Machine => {
                 let id = parse_machine_id(field("id"))

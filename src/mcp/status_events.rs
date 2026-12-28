@@ -22,13 +22,13 @@ struct AlertArgs {
 pub(super) fn definitions() -> [McpEventDefinition; 2] {
     [McpEventDefinition {
         name: NAME.into(),
-        description: Some("Fleet status revision. Read the current overview after a notice or replay gap.".into()),
+        description: Some("Fleet status invalidation. No cursor or replay. Refresh homelab://status/overview on connect, reconnect and each notice.".into()),
         input_schema: Some(json!({"type":"object","additionalProperties":false}).as_object().unwrap().clone()),
         payload_schema: Some(json!({"type":"object","properties":{"revision":{"type":"string"},"section":{"type":"string"},"cluster":{"type":"string"},"kind":{"type":"string"}}}).as_object().unwrap().clone()),
         delivery: Some(vec!["push".into()]),
     }, McpEventDefinition {
         name: ALERT.into(),
-        description: Some("Observed new unsuppressed alert episodes. Defaults to critical. Omit the cluster for fleet, or use an empty cluster for unassigned alerts. First connection starts live.".into()),
+        description: Some("Observed new unsuppressed alert episodes. Defaults to critical. Omit cluster for fleet or use an empty cluster for unassigned. Starts live; resume by grant and filter for up to 24h or 10000 transitions. On truncation refresh current alerts and observed history.".into()),
         input_schema: mcp::progressive::json_schema_for::<AlertArgs>().as_object().cloned(),
         payload_schema: Some(json!({"type":"object","properties":{"episode":{"type":"string"}}}).as_object().unwrap().clone()),
         delivery: Some(vec!["push".into()]),

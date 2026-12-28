@@ -1,6 +1,6 @@
 [package]
 name = "homelab-mcp"
-version = "0.2.9"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.96"
 
@@ -8,7 +8,7 @@ rust-version = "1.96"
 aws-lc-rs = { version = "1.18.0", default-features = false, features = ["alloc", "non-fips"] }
 axum = "0.8.9"
 base64 = "0.22.1"
-chrono = "0.4.45"
+chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
 getrandom = "0.4.3"
 hex = "0.4.3"

@@ -47,6 +47,8 @@ The deployed `/health` remains unconditional. `/ready` performs bounded live Pos
 
 The generic `mcp` dependency embeds its PostgreSQL migrations. The application binary also embeds migrations from `migrations/`, including `homelab.machines`, through `sqlx::migrate!` in `src/database.rs`.
 
+The [grant migration](../../migrations/20261228000000_preserve_existing_grants.sql) records prior non-revoked eight-scope grants and administrator principals. Legacy administrators can authorize all eight scopes again until the first explicit policy rollout. Include every approved operator in that policy. Its first startup retires the snapshot and all legacy renewals, even for `[]`. Restore access through fresh OAuth authorization. A policy rollback requires fresh authorization for each affected grant. Keep the migration and [grant checks](../architecture/access-authentication.md#grant-configuration) in every rollback image.
+
 The [alert journal](../status/README.md) adds its own tables through the
 application migration sequence. The observer acquires a database lease and
 resumes from committed observations. After a restart, use `alerts/history`
@@ -228,7 +230,7 @@ It requires locally issued tokens with `mcp:use kubernetes:read kubernetes:write
 
 Generic Waltr owns strict OIDC login, callback, one-shot transaction state, ID-token verification, the mapper seam, and hosted continuation. Homelab supplies Authentik configuration and stable issuer-plus-subject mapping.
 
-The current local interface serves Grafana definitions as resources, live queries and rendering through `query`, and silence creation through `create`; see the [uniform MCP interface](../architecture/mcp-interface.md). The complete eight-scope global set gates all resources and tools; no Grafana-specific scope is enforced per action. Integration limits, results, and errors remain in the [Grafana query](../grafana-query/README.md) and [render](../grafana-render/README.md) specifications. Preview commit `798dd92` retains its historical interface and authorization state.
+Before rollout, review [grant configuration](../architecture/access-authentication.md#grant-configuration), including legacy access, client separation, scope selection and replica replacement. The Pulumi secret object `mcpOAuthGrants` supplies the full JSON array. A checksum in the pod template triggers replacement on policy changes. Administrators can use Grafana definitions, live queries, rendering and silences through the [MCP interface](../architecture/mcp-interface.md). Integration limits, results, and errors remain in the [Grafana query](../grafana-query/README.md) and [render](../grafana-render/README.md) specifications. Preview commit `798dd92` retains its historical interface and authorization state.
 
 Silence creation performs no automatic retry. If it returns `mutation_outcome_unknown`, use `silence.list` to inspect current silences before deciding whether to retry because Grafana may already have applied the request. A silence suppresses matching notifications; it does not stop rule evaluation or delete alert data.
 

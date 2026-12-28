@@ -64,7 +64,7 @@ enum Status {
     Resolved,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Filter {
     status: Option<Status>,
@@ -129,6 +129,102 @@ fn unavailable(_: sqlx::Error) -> ServerError {
     ServerError::internal("event store unavailable")
 }
 
+struct Replay {
+    key: Option<aws_lc_rs::hmac::Key>,
+}
+
+impl Replay {
+    async fn load(store: &Store, context: &ServerContext, filter: &Filter) -> ServerResult<Self> {
+        let auth = context.authorization();
+        #[cfg(test)]
+        if auth.is_none() {
+            return Ok(Self { key: None });
+        }
+        let principal = auth
+            .ok_or_else(|| ServerError::invalid_params("authentication required"))?
+            .principal_id
+            .as_str();
+        if principal.starts_with("legacy:") {
+            return Ok(Self { key: None });
+        }
+        let key = zeroize::Zeroizing::new(
+            sqlx::query_scalar::<_, Vec<u8>>("SELECT cursor_key FROM alert_journal_state")
+                .fetch_one(&store.pool)
+                .await
+                .map_err(unavailable)?,
+        );
+        Ok(Self::scoped(&key, principal, filter))
+    }
+
+    fn scoped(secret: &[u8], principal: &str, filter: &Filter) -> Self {
+        use aws_lc_rs::hmac::{self, HMAC_SHA256, Key};
+        let scope = serde_json::to_vec(&(NAME, principal, filter)).expect("event filter");
+        let tag = hmac::sign(&Key::new(HMAC_SHA256, secret), &scope);
+        Self {
+            key: Some(Key::new(HMAC_SHA256, tag.as_ref())),
+        }
+    }
+
+    fn seal(&self, id: i64) -> String {
+        let Some(key) = &self.key else {
+            return cursor(id);
+        };
+        let body = id.to_be_bytes();
+        let tag = aws_lc_rs::hmac::sign(key, &body);
+        URL_SAFE_NO_PAD.encode([body.as_slice(), tag.as_ref()].concat())
+    }
+
+    fn open(&self, token: Option<&str>) -> ServerResult<Option<i64>> {
+        let (Some(key), Some(value)) = (&self.key, token) else {
+            return position(token);
+        };
+        let invalid = || ServerError::invalid_params("invalid event cursor");
+        if value.len() != 54 {
+            return Err(invalid());
+        }
+        let data = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
+        let (id, tag) = data.split_at_checked(8).ok_or_else(invalid)?;
+        aws_lc_rs::hmac::verify(key, id, tag).map_err(|_| invalid())?;
+        Ok(Some(i64::from_be_bytes(
+            id.try_into().map_err(|_| invalid())?,
+        )))
+    }
+
+    fn stamp(&self, item: &mut Value) {
+        let id = item["eventId"]
+            .as_str()
+            .expect("stored event")
+            .parse()
+            .expect("event id");
+        item["cursor"] = json!(self.seal(id));
+    }
+}
+
+#[test]
+fn webhook_replay_rejects_cross_grant_and_cross_filter_use() {
+    let replay = Replay::scoped(b"test", "actor", &Filter::default());
+    let token = replay.seal(100);
+    assert_eq!(replay.open(Some(&token)).unwrap(), Some(100));
+    assert!(replay.open(Some(&cursor(100))).is_err());
+    assert!(
+        Replay::scoped(b"test", "other", &Filter::default())
+            .open(Some(&token))
+            .is_err()
+    );
+    assert!(
+        Replay::scoped(
+            b"test",
+            "actor",
+            &Filter {
+                status: Some(Status::Firing),
+                ..Default::default()
+            }
+        )
+        .open(Some(&token))
+        .is_err()
+    );
+}
+
 pub(crate) fn list(cursor: Option<String>) -> ServerResult<McpEventList> {
     if cursor.is_some() {
         return Err(ServerError::invalid_params(
@@ -155,7 +251,7 @@ pub(crate) fn list(cursor: Option<String>) -> ServerResult<McpEventList> {
     Ok(McpEventList {
         events:vec![McpEventDefinition {
             name:NAME.into(),
-            description:Some("Grafana alert notifications. Exact status and label matches. Live by default; resume with a cursor or request maxAgeMs. Reconcile gaps with homelab://grafana/alerts.".into()),
+            description:Some("Retained Grafana webhooks. Exact status and labels; live by default. Resume the same filter with a cursor or request maxAgeMs. Check homelab://events/status for retention, homelab://grafana/webhook/status for ingestion. On truncation reconcile homelab://grafana/alerts.".into()),
             delivery:Some(vec!["push".into()]),
             input_schema:json_schema_for::<Filter>().as_object().cloned(),
             payload_schema:payload.as_object().cloned(),
@@ -190,7 +286,12 @@ impl Events {
             .ok_or_else(|| ServerError::internal("event store unavailable"))
     }
 
-    pub(crate) async fn read(&self, route: &str, input: Value) -> ServerResult<Value> {
+    pub(crate) async fn read(
+        &self,
+        route: &str,
+        input: Value,
+        context: &ServerContext,
+    ) -> ServerResult<Value> {
         let store = self.store()?;
         let invalid = || ServerError::invalid_params("invalid event resource input");
         let fields = input.as_object().ok_or_else(invalid)?;
@@ -206,18 +307,23 @@ impl Events {
                     labels: input.labels,
                 };
                 filter.validate()?;
-                let page = store
+                let replay = Replay::load(store, context, &filter).await?;
+                let mut page = store
                     .page(
-                        position(input.cursor.as_deref())?,
+                        replay.open(input.cursor.as_deref())?,
                         None,
                         false,
                         &filter,
                         limit,
                     )
                     .await?;
+                for item in &mut page.items {
+                    replay.stamp(item);
+                }
                 Ok(json!({
+                    "source":"grafana_webhook", "retentionDays":store.days,
                     "observedAt":Utc::now().to_rfc3339(), "items":page.items,
-                    "page":{"nextCursor":cursor(page.end), "hasMore":page.more, "truncated":page.truncated}
+                    "page":{"nextCursor":replay.seal(page.end), "hasMore":page.more, "truncated":page.truncated}
                 }))
             }
             "homelab://events/{id}" if fields.len() == 1 => {
@@ -227,12 +333,17 @@ impl Events {
                     .ok()
                     .filter(|n| *n > 0 && n.to_string() == raw)
                     .ok_or_else(invalid)?;
-                store.detail(id).await
+                let mut item = store.detail(id).await?;
+                Replay::load(store, context, &Filter::default())
+                    .await?
+                    .stamp(&mut item);
+                Ok(item)
             }
             "homelab://events/status" if fields.is_empty() => {
                 let (head, floor, _) = store.state().await?;
+                let replay = Replay::load(store, context, &Filter::default()).await?;
                 Ok(json!({"retentionDays": store.days, "retained": head-floor,
-                          "oldestCursor":cursor(floor), "latestCursor":cursor(head)}))
+                          "oldestCursor":replay.seal(floor), "latestCursor":replay.seal(head)}))
             }
             "homelab://grafana/webhook/status" if fields.is_empty() => {
                 let (_, _, last) = store.state().await?;
@@ -288,7 +399,8 @@ impl Store {
                 .map_err(|_| ServerError::invalid_params("invalid event filter"))?;
         filter.validate()?;
         let mut wake = self.wake.subscribe();
-        let mut after = position(request.cursor.as_deref())?;
+        let replay = Replay::load(self, context, &filter).await?;
+        let mut after = replay.open(request.cursor.as_deref())?;
         let mut first = true;
         let mut heartbeat =
             tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
@@ -305,7 +417,7 @@ impl Store {
                 send(
                     context,
                     McpEventMessage::Active {
-                        cursor: Some(cursor(page.start)),
+                        cursor: Some(replay.seal(page.start)),
                         truncated: page.truncated,
                     },
                 )
@@ -325,6 +437,7 @@ impl Store {
                 .await;
             }
             for mut item in page.items {
+                replay.stamp(&mut item);
                 send(
                     context,
                     McpEventMessage::Event {
@@ -341,7 +454,7 @@ impl Store {
             tokio::select! {
                 biased;
                 _ = heartbeat.tick() => {
-                    send(context,McpEventMessage::Heartbeat{cursor:Some(cursor(page.end))}).await?;
+                    send(context,McpEventMessage::Heartbeat{cursor:Some(replay.seal(page.end))}).await?;
                 }
                 _ = std::future::ready(()), if page.more => {}
                 _ = wake.changed() => {}

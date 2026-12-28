@@ -37,8 +37,8 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .map_err(std::io::Error::other)?,
     );
     let services = Arc::new(Services::production(&config, pool).map_err(std::io::Error::other)?);
-    let mcp = mcp::router(&config.oauth, services.clone(), &runtime.server)
-        .map_err(std::io::Error::other)?;
+    let mcp =
+        mcp::router(&config.oauth, services.clone(), &runtime).map_err(std::io::Error::other)?;
     let router = app::router(
         runtime.clone(),
         runtime.server.router(),

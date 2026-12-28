@@ -41,6 +41,9 @@ impl Resource {
                 required.retain(|field| field != key);
             }
         }
+        if self.route.paged() {
+            schema["properties"]["cursor"] = json!({"type":"string","description":"Opaque page.nextCursor for the same caller, route and input. Restart the list after expiry."});
+        }
         schema
     }
 }
@@ -151,6 +154,17 @@ pub(super) fn parse(uri: &str) -> ServerResult<(&'static Resource, Value, Option
         .ok_or_else(|| ServerError::resource_not_found(path))?;
     use Route::*;
     if resource.uri.starts_with("homelab://status/") {
+        for (pattern, part) in resource.uri.split('/').zip(path.split('/')) {
+            if let Some(key) = identity(pattern) {
+                if input.get(key).is_some() {
+                    return Err(invalid());
+                }
+                let decoded = status_identity(part)?;
+                if matches!(decoded.as_ref(), "." | "..") || segment(&decoded) != part {
+                    return Err(invalid());
+                }
+            }
+        }
         return Ok((resource, input, filter));
     }
     match resource.route {

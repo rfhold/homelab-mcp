@@ -36,9 +36,9 @@ The current worktree service:
 - serves MCP through Streamable HTTP revision `2026-07-28` at `/mcp`;
 - uses pinned public MCP schema and dispatch primitives for the [uniform interface](mcp-interface.md), without unpublished macro APIs;
 - starts the request-scoped `ProgressHeartbeat` guard in each integration handler;
-- exposes 31 typed tool actions and 42 resource templates across Grafana, Tekton, Kubernetes, Ceph, machines, deploys, and events;
+- exposes up to 31 typed actions, four grouped tools and 62 resource templates across Grafana, Tekton, Kubernetes, Ceph, machines, deploys, status and events;
 - accepts signed [Grafana alert events](alert-events.md) for durable replay through MCP streams and resources when an operator enables the receiver;
-- registers five authored [MCP Skills](mcp-skills.md) for task guidance, with catalog-backed resource reads instead of generated help actions;
+- registers six authored [MCP Skills](mcp-skills.md) for task guidance, with catalog-backed resource reads;
 - queries Grafana's HTTP API through fixed Loki, Mimir, Tempo, and Pyroscope datasource UIDs;
 - reads Grafana dashboard inventory, renders dashboard and panel PNGs, and partitions alert and recording rules from one fixed provisioning route;
 - enforces local OAuth access tokens before MCP request handling; and
@@ -72,7 +72,7 @@ The [Kubernetes tool specifications](../kubernetes/README.md) own implemented Ku
 2. The service redirects browser authentication to Authentik.
 3. The service completes browser authentication and issues its own access token.
 4. The client sends the local access token to `/mcp`.
-5. The service validates the token and every scope in `Config::REQUIRED_OAUTH_SCOPES`.
+5. The service validates the token, its grant ID, the active policy version and the exact scope set.
 6. The service validates the selected query or exec action arguments.
 7. The service contacts only fixed integration routes, or runs one catalog deploy against one exact machine.
 8. The action returns a semantic `McpToolResult`.
@@ -85,10 +85,10 @@ The heartbeat supplies periodic SSE traffic while work remains active. It does n
 
 - Authentik authenticates a browser user. It does not issue tokens accepted by `/mcp`.
 - The local OAuth issuer authorizes MCP access.
-- Waltr requires `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run` for every `/mcp` action. It does not enforce scopes per tool or action.
+- [Application grants](access-authentication.md#grant-configuration) restrict OAuth clients and principals to administrator or scoped reader access.
 - Machine SSH host identity comes only from an exact stored Ed25519 pin. OpenBao supplies short-lived user certificates, not host trust.
 - Dedicated reduced Kubernetes ServiceAccounts enforce upstream authority independently from OAuth.
-- Preview uses each cluster's Rook-generated shared Dashboard administrator credential under an explicit exception. Dedicated least-privilege accounts remain a production gate. OAuth grants every authenticated MCP principal both Ceph query and exec authority.
+- Preview uses each cluster's Rook-generated shared Dashboard administrator credential under an explicit exception. Dedicated least-privilege accounts remain a production gate. Only administrators have native Ceph access.
 - Grafana receives only server-originated requests with the service-account token.
 - Tekton access uses fixed Forgejo, PAC controller, and Kubernetes destinations. Callers do not control credentials or upstream routes.
 - Loki remains behind Grafana and has no direct service integration.

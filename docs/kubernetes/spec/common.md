@@ -8,15 +8,13 @@ This document defines locally implemented behavior. Runtime code, deployment dec
 
 Cluster discovery, capabilities, and live state use resources. Pod logs use `query`. Restart, scale, and suspend use `execute`. CronJob triggers use `create`. Pod deletion uses `destroy`. The [MCP interface](../../architecture/mcp-interface.md) owns public names and routes. Focused specifications retain unqualified backend operation labels.
 
-Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. The same global authorization, fixed upstream operations, cancellation, and bounds apply.
+Typed tool inputs and jq projections retain their existing semantics, synchronized text, image content, and unchanged semantic tool errors. Resource failures use JSON-RPC errors with safe semantic details. Both call forms share authorization, fixed upstream operations, cancellation, and bounds.
 
 The implementation uses fixed `kubectl` command construction. No interface exposes arbitrary arguments, verbs, API paths, selectors, output templates, or manifests.
 
 ## Authorization
 
-The `/mcp` protected resource requires the exact global OAuth set: `mcp:use kubernetes:read kubernetes:write inventory:read inventory:write inventory:host-trust deploy:read deploy:run`. Waltr requests all eight scopes automatically during authorization.
-
-The entire set gates the complete `/mcp` resource. It does not enforce permissions per tool or action. Every authorized MCP principal can use Kubernetes resources and tools and all other MCP tools.
+The [grant policy](../../architecture/access-authentication.md#grant-configuration) checks each resource, event selection and tool against the reader's cluster and namespace. Pod logs require separate opt-in. Only administrators can change Kubernetes objects.
 
 Historical preview grants lack the seven expanded scopes. Each client and user from that revision must complete browser authorization again before the client can call the updated `/mcp`.
 

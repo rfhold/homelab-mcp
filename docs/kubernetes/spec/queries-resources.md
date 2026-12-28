@@ -117,9 +117,9 @@ Known application secrets supplied to the service and static bearer tokens embed
 
 ## Pagination and Truncation
 
-Lists will follow Kubernetes continuation tokens for at most five pages and 500 inspected objects. They will return at most the validated limit, which cannot exceed 100.
+Each MCP list read inspects up to its requested limit across at most five Kubernetes pages. The maximum is 100 objects for ordinary lists and 500 for cluster-wide workload snapshots.
 
-The service will reject malformed, repeated, oversized, or unsafe continuation tokens from upstream. It will not expose continuation tokens to callers.
+The service rejects malformed, repeated, oversized or unsafe continuation tokens from upstream. It seals the next position for the current grant and request. When `page.hasMore` is true, send `page.nextCursor` as `input.cursor` with unchanged criteria. Restart on expiry. Each page sorts by namespace and name.
 
 The result will distinguish source truncation from result truncation. `truncated` will equal true when either condition applies.
 
