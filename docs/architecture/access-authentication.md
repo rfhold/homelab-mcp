@@ -115,8 +115,8 @@ Authentik session lifetime does not extend local authorization codes, access tok
 | --- | --- |
 | Access token | 259200 seconds |
 | Authorization code | 300 seconds |
-| Refresh generation | 86400 seconds |
-| Refresh family | 2592000 seconds |
+| Refresh generation | 31536000 seconds (1 year) in production; 86400 seconds in preview |
+| Refresh family | 31536000 seconds (1 year) in production; 2592000 seconds in preview |
 | Authorization transaction | 10 minutes |
 
 The implementation must expire durable records and reject replay even before cleanup removes old rows.

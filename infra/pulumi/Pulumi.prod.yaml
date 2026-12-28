@@ -23,8 +23,8 @@ config:
       apiServerEndpointCidrs: [172.16.4.0/24]
   homelab-mcp:cephClusters: []
   homelab-mcp:mcpOAuthAccessTokenTtl: "259200"
-  homelab-mcp:mcpOAuthRefreshTokenTtl: "86400"
-  homelab-mcp:mcpOAuthRefreshFamilyTtl: "2592000"
+  homelab-mcp:mcpOAuthRefreshTokenTtl: "31536000"
+  homelab-mcp:mcpOAuthRefreshFamilyTtl: "31536000"
   homelab-mcp:mcpOAuthCodeTtl: "300"
   homelab-mcp:mcpOAuthCimdTrustedPrivateOrigins:
     - https://waltr.holdenitdown.net
