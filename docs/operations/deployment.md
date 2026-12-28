@@ -178,7 +178,7 @@ Before any apply, verify the exact `openbaoEndpointCidrs` against current routin
 
 ## Preview Pipeline
 
-The service workflows use `pipelinesascode.tekton.dev/task` to import and inline only their referenced shared Tasks from immutable Homelab commit `db8891ad3b9467db8ff15d80bb931e01c2af2e0d`. Installing a cluster Task does not automatically resolve a named `taskRef` during Pipelines as Code processing. Shared Task updates require an explicit consumer pin update and separately approved Task installation before execution; source or cluster availability alone does not prove run health.
+The service workflows use `pipelinesascode.tekton.dev/task` to import and inline only their referenced shared Tasks from immutable Homelab commits. Both pin `service-pulumi-up-v1` to `db8891ad3b9467db8ff15d80bb931e01c2af2e0d`; the build, manifest and promote Tasks use `c4534af343b43fb0ae60f8772dbbaa9922ac004b`. Installing a cluster Task does not automatically resolve a named `taskRef` during Pipelines as Code processing. Shared Task updates require an explicit consumer pin update and separately approved Task installation before execution; source or cluster availability alone does not prove run health.
 
 `.tekton/homelab-mcp-preview.yaml` targets `main` push and incoming events. It owns image builds and preview deployment. The separate stable-tag pipeline owns production promotion.
 
