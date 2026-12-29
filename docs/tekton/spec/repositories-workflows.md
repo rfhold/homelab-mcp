@@ -30,7 +30,7 @@ The action will not recurse below `.tekton/`. It will not read workflow definiti
 
 One call inspects at most 50 PAC repositories and has one 30-second action deadline. Each repository permits at most 32 workflow files, 256 KiB per file, 4 MiB across decoded files, and 32 YAML documents per file. Default-branch revisions and file paths are at most 512 bytes, workflow names are at most 253 bytes, and each definition has at most 20 event names of 64 bytes each. A repository that exceeds or fails these bounds is reported as an independent `discovery_failed` partial failure; result-limit or repository-limit omission sets `truncated: true`.
 
-Discovery reads at most eight Forgejo resources at once across all calls; further reads wait inside the deadline. File contents stay in memory by repository and Git blob, up to 16 MiB in total. Every call still reads the default branch and the `.tekton` listing, so results always follow the current branch.
+Discovery reads at most eight Forgejo resources at once across all calls; further reads wait inside the deadline. File contents stay in memory by repository and Git blob, up to 16 MiB in total. Every call still reads the default branch, its root tree and the `.tekton` tree, so results always follow the current branch. Discovery reads Git trees and blobs, because the Forgejo contents listing walks the history of each file. It ignores symbolic links and rejects a truncated `.tekton` tree.
 
 Each YAML document can define multiple PAC events. The action will list every valid `PipelineRun` definition and each declared event.
 

@@ -672,49 +672,39 @@ impl TektonClient {
         if !bounded_text(&revision, 512) {
             return Err(Error::InvalidResponse);
         }
-        let listing = self
-            .forgejo_json(
-                &[
-                    "api",
-                    "v1",
-                    "repos",
-                    &repository.owner,
-                    &repository.name,
-                    "contents",
-                    ".tekton",
-                ],
-                &[("ref", revision.clone())],
-            )
+        // Forgejo's contents listing walks the history of every file. Trees and blobs do not.
+        let root = self
+            .git_object(repository, "trees", &format!("refs/heads/{revision}"))
             .await?;
-        let files = listing
-            .as_array()
-            .ok_or(Error::InvalidResponse)?
+        let folder = tree_entries(&root)?
             .iter()
-            .filter(|entry| entry["type"] == "file")
-            .filter_map(|entry| {
-                Some((
-                    entry["path"].as_str()?.to_owned(),
-                    entry["sha"].as_str().map(str::to_owned),
-                ))
+            .find(|entry| entry["path"] == ".tekton" && entry["type"] == "tree")
+            .ok_or(Error::NotFound)?;
+        let folder = self
+            .git_object(repository, "trees", object_id(folder)?)
+            .await?;
+        if folder["truncated"] == true {
+            return Err(Error::InvalidResponse);
+        }
+        let files = tree_entries(&folder)?
+            .iter()
+            .filter(|entry| {
+                entry["type"] == "blob"
+                    && matches!(entry["mode"].as_str(), Some("100644" | "100755"))
             })
-            .filter(|(path, _)| {
-                path.starts_with(".tekton/")
-                    && path.len() <= 512
-                    && (path.ends_with(".yaml") || path.ends_with(".yml"))
+            .filter_map(|entry| Some((entry["path"].as_str()?, entry)))
+            .filter(|(name, _)| {
+                name.len() <= 504 && (name.ends_with(".yaml") || name.ends_with(".yml"))
             })
-            .collect::<Vec<_>>();
+            .map(|(name, entry)| Ok((format!(".tekton/{name}"), object_id(entry)?.to_owned())))
+            .collect::<Result<Vec<_>, Error>>()?;
         if files.len() > MAX_WORKFLOW_FILES {
             return Err(Error::InvalidResponse);
         }
         let mut contents = stream::iter(files)
-            .map(|(path, blob)| {
-                let revision = &revision;
-                async move {
-                    let bytes = self
-                        .workflow_file(repository, revision, &path, blob)
-                        .await?;
-                    Ok::<_, Error>((path, bytes))
-                }
+            .map(|(path, blob)| async move {
+                let bytes = self.workflow_file(repository, blob).await?;
+                Ok::<_, Error>((path, bytes))
             })
             .buffered(MAX_WORKFLOW_FETCHES);
         let mut workflows = Vec::new();
@@ -731,36 +721,33 @@ impl TektonClient {
         Ok(workflows)
     }
 
+    async fn git_object(
+        &self,
+        repository: &Repository,
+        kind: &str,
+        id: &str,
+    ) -> Result<Value, Error> {
+        let (owner, name) = (&repository.owner, &repository.name);
+        self.forgejo_json(&["api", "v1", "repos", owner, name, "git", kind, id], &[])
+            .await
+    }
+
     async fn workflow_file(
         &self,
         repository: &Repository,
-        revision: &str,
-        path: &str,
-        blob: Option<String>,
+        blob: String,
     ) -> Result<Arc<Vec<u8>>, Error> {
-        let key = blob
-            .filter(|blob| {
-                matches!(blob.len(), 40 | 64) && blob.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-            .map(|blob| (repository.id.clone(), blob));
-        if let Some(key) = &key {
+        let key = (repository.id.clone(), blob);
+        {
             let known = self.files.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(file) = known.files.get(key) {
+            if let Some(file) = known.files.get(&key) {
                 return Ok(file.clone());
             }
         }
-        let mut segments = vec![
-            "api",
-            "v1",
-            "repos",
-            repository.owner.as_str(),
-            repository.name.as_str(),
-            "contents",
-        ];
-        segments.extend(path.split('/'));
-        let content = self
-            .forgejo_json(&segments, &[("ref", revision.to_owned())])
-            .await?;
+        let content = self.git_object(repository, "blobs", &key.1).await?;
+        if content["sha"] != key.1.as_str() {
+            return Err(Error::InvalidResponse);
+        }
         if content["encoding"] != "base64" {
             return Err(Error::InvalidResponse);
         }
@@ -772,13 +759,10 @@ impl TektonClient {
             return Err(Error::InvalidResponse);
         }
         let file = Arc::new(bytes);
-        // The branch can move between the listing and this read.
-        if let Some(key) = key.filter(|(_, blob)| content["sha"] == blob.as_str()) {
-            self.files
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key, file.clone());
-        }
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, file.clone());
         Ok(file)
     }
 
@@ -1195,6 +1179,17 @@ fn repository_json(repository: Repository) -> Value {
     json!({"repository":repository.id, "owner":repository.owner, "name":repository.name, "url":repository.url})
 }
 
+fn tree_entries(tree: &Value) -> Result<&Vec<Value>, Error> {
+    tree["tree"].as_array().ok_or(Error::InvalidResponse)
+}
+
+fn object_id(entry: &Value) -> Result<&str, Error> {
+    entry["sha"]
+        .as_str()
+        .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or(Error::InvalidResponse)
+}
+
 fn parse_workflows(
     repository: &Repository,
     revision: &str,
@@ -1585,11 +1580,30 @@ mod tests {
             ("GET", "/api/v1/repos/rfhold/repo") => {
                 Json(json!({"default_branch":"main"})).into_response()
             }
-            ("GET", "/api/v1/repos/rfhold/repo/contents/.tekton") => Json(json!([
-                {"type":"file","path":".tekton/build.yaml","sha":state.workflow_blob()}
-            ]))
-            .into_response(),
-            ("GET", "/api/v1/repos/rfhold/repo/contents/.tekton/build.yaml") => {
+            ("GET", "/api/v1/repos/rfhold/repo/git/trees/refs%2Fheads%2Fmain") => {
+                Json(json!({"truncated":false,"tree":[
+                    {"type":"blob","mode":"100644","path":"README.md","sha":"d".repeat(40)},
+                    {"type":"tree","mode":"040000","path":".tekton","sha":"c".repeat(40)}
+                ]}))
+                .into_response()
+            }
+            ("GET", path)
+                if path == format!("/api/v1/repos/rfhold/repo/git/trees/{}", "c".repeat(40)) =>
+            {
+                Json(json!({"truncated":false,"tree":[
+                    {"type":"blob","mode":"100644","path":"build.yaml","sha":state.workflow_blob()},
+                    {"type":"blob","mode":"120000","path":"link.yaml","sha":"e".repeat(40)},
+                    {"type":"tree","mode":"040000","path":"nested.yaml","sha":"e".repeat(40)}
+                ]}))
+                .into_response()
+            }
+            ("GET", path)
+                if path
+                    == format!(
+                        "/api/v1/repos/rfhold/repo/git/blobs/{}",
+                        state.workflow_blob()
+                    ) =>
+            {
                 state.file_reads.fetch_add(1, Ordering::SeqCst);
                 let event = if state.workflow_triggerable.load(Ordering::SeqCst) {
                     "incoming"
