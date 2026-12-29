@@ -1139,13 +1139,14 @@ dependencies = [
 
 [[package]]
 name = "homelab-mcp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "aws-lc-rs",
  "axum",
  "base64",
  "chrono",
  "chrono-tz",
+ "futures-util",
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",

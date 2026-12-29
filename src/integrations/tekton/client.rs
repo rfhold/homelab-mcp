@@ -1,8 +1,8 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     env, fs,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -10,6 +10,7 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use percent_encoding::percent_decode_str;
 use reqwest::{Certificate, Client, Method, StatusCode, Url, redirect::Policy};
 use serde::Deserialize as _;
@@ -35,6 +36,8 @@ const MAX_WORKFLOW_FILE_BYTES: usize = 256 * 1024;
 const MAX_WORKFLOW_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WORKFLOW_DOCUMENTS: usize = 32;
 const MAX_WORKFLOW_REPOSITORIES: usize = 50;
+const MAX_WORKFLOW_FETCHES: usize = 8;
+const MAX_KNOWN_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOG_STEPS: usize = 8;
 const MAX_FAILED_TASKS: usize = 20;
 const MAX_CONDITION_MESSAGE_BYTES: usize = 4096;
@@ -62,6 +65,8 @@ pub struct TektonClient {
     kubernetes: Client,
     permits: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
+    fetches: Arc<Semaphore>,
+    files: Arc<Mutex<KnownFiles>>,
     timeout: Duration,
     wait_poll_interval: Duration,
     wait_timeout_unit: Duration,
@@ -73,6 +78,25 @@ enum KubeToken {
     File(PathBuf),
     #[cfg(test)]
     Static(Secret),
+}
+
+/// Workflow files by repository and Git blob, so one entry never changes.
+#[derive(Default)]
+struct KnownFiles {
+    files: HashMap<(String, String), Arc<Vec<u8>>>,
+    bytes: usize,
+}
+
+impl KnownFiles {
+    fn insert(&mut self, key: (String, String), file: Arc<Vec<u8>>) {
+        if self.bytes + file.len() > MAX_KNOWN_FILE_BYTES {
+            *self = Self::default();
+        }
+        self.bytes += file.len();
+        if let Some(old) = self.files.insert(key, file) {
+            self.bytes -= old.len();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +166,8 @@ impl TektonClient {
             kubernetes,
             permits: Arc::new(Semaphore::new(4)),
             waiters: Arc::new(Semaphore::new(4)),
+            fetches: Arc::new(Semaphore::new(MAX_WORKFLOW_FETCHES)),
+            files: Arc::default(),
             timeout: TIMEOUT,
             wait_poll_interval: Duration::from_secs(2),
             wait_timeout_unit: Duration::from_secs(1),
@@ -164,6 +190,8 @@ impl TektonClient {
             kubernetes: safe_client().unwrap(),
             permits: Arc::new(Semaphore::new(4)),
             waiters: Arc::new(Semaphore::new(4)),
+            fetches: Arc::new(Semaphore::new(MAX_WORKFLOW_FETCHES)),
+            files: Arc::default(),
             timeout: Duration::from_millis(100),
             wait_poll_interval: Duration::from_millis(10),
             wait_timeout_unit: Duration::from_millis(30),
@@ -185,6 +213,8 @@ impl TektonClient {
             kubernetes: safe_client().unwrap(),
             permits: Arc::new(Semaphore::new(4)),
             waiters: Arc::new(Semaphore::new(4)),
+            fetches: Arc::new(Semaphore::new(MAX_WORKFLOW_FETCHES)),
+            files: Arc::default(),
             timeout,
             wait_poll_interval: Duration::from_millis(10),
             wait_timeout_unit: Duration::from_millis(30),
@@ -245,14 +275,20 @@ impl TektonClient {
         let mut workflows = Vec::new();
         let mut failures = Vec::new();
         let repository_truncated = repositories.len() > MAX_WORKFLOW_REPOSITORIES;
-        for repository in repositories.into_iter().take(MAX_WORKFLOW_REPOSITORIES) {
-            match self.repository_workflows(&repository).await {
+        repositories.truncate(MAX_WORKFLOW_REPOSITORIES);
+        let mut discoveries = stream::iter(repositories)
+            .map(|repository| async move {
+                let found = self.repository_workflows(&repository).await;
+                (repository.id, found)
+            })
+            .buffered(MAX_WORKFLOW_FETCHES);
+        while let Some((id, found)) = discoveries.next().await {
+            match found {
                 Ok(found) => workflows.extend(found),
-                Err(_) => {
-                    failures.push(json!({"repository": repository.id, "code": "discovery_failed"}))
-                }
+                Err(_) => failures.push(json!({"repository": id, "code": "discovery_failed"})),
             }
         }
+        drop(discoveries);
         workflows.sort_by(|left, right| left.id.cmp(&right.id));
         let result_truncated = workflows.len() > usize::from(query.limit);
         workflows.truncate(usize::from(query.limit));
@@ -655,8 +691,13 @@ impl TektonClient {
             .ok_or(Error::InvalidResponse)?
             .iter()
             .filter(|entry| entry["type"] == "file")
-            .filter_map(|entry| entry["path"].as_str())
-            .filter(|path| {
+            .filter_map(|entry| {
+                Some((
+                    entry["path"].as_str()?.to_owned(),
+                    entry["sha"].as_str().map(str::to_owned),
+                ))
+            })
+            .filter(|(path, _)| {
                 path.starts_with(".tekton/")
                     && path.len() <= 512
                     && (path.ends_with(".yaml") || path.ends_with(".yml"))
@@ -665,40 +706,80 @@ impl TektonClient {
         if files.len() > MAX_WORKFLOW_FILES {
             return Err(Error::InvalidResponse);
         }
+        let mut contents = stream::iter(files)
+            .map(|(path, blob)| {
+                let revision = &revision;
+                async move {
+                    let bytes = self
+                        .workflow_file(repository, revision, &path, blob)
+                        .await?;
+                    Ok::<_, Error>((path, bytes))
+                }
+            })
+            .buffered(MAX_WORKFLOW_FETCHES);
         let mut workflows = Vec::new();
         let mut total_bytes = 0usize;
-        for entry in files {
-            let mut segments = vec![
-                "api",
-                "v1",
-                "repos",
-                repository.owner.as_str(),
-                repository.name.as_str(),
-                "contents",
-            ];
-            segments.extend(entry.split('/'));
-            let content = self
-                .forgejo_json(&segments, &[("ref", revision.clone())])
-                .await?;
-            if content["encoding"] != "base64" {
-                return Err(Error::InvalidResponse);
-            }
-            let encoded = content["content"].as_str().ok_or(Error::InvalidResponse)?;
-            let bytes = STANDARD
-                .decode(encoded.replace('\n', ""))
-                .map_err(|_| Error::InvalidResponse)?;
-            if bytes.len() > MAX_WORKFLOW_FILE_BYTES {
-                return Err(Error::InvalidResponse);
-            }
+        while let Some((path, bytes)) = contents.try_next().await? {
             total_bytes = total_bytes
                 .checked_add(bytes.len())
                 .ok_or(Error::InvalidResponse)?;
             if total_bytes > MAX_WORKFLOW_TOTAL_BYTES {
                 return Err(Error::InvalidResponse);
             }
-            workflows.extend(parse_workflows(repository, &revision, entry, &bytes)?);
+            workflows.extend(parse_workflows(repository, &revision, &path, &bytes)?);
         }
         Ok(workflows)
+    }
+
+    async fn workflow_file(
+        &self,
+        repository: &Repository,
+        revision: &str,
+        path: &str,
+        blob: Option<String>,
+    ) -> Result<Arc<Vec<u8>>, Error> {
+        let key = blob
+            .filter(|blob| {
+                matches!(blob.len(), 40 | 64) && blob.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .map(|blob| (repository.id.clone(), blob));
+        if let Some(key) = &key {
+            let known = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(file) = known.files.get(key) {
+                return Ok(file.clone());
+            }
+        }
+        let mut segments = vec![
+            "api",
+            "v1",
+            "repos",
+            repository.owner.as_str(),
+            repository.name.as_str(),
+            "contents",
+        ];
+        segments.extend(path.split('/'));
+        let content = self
+            .forgejo_json(&segments, &[("ref", revision.to_owned())])
+            .await?;
+        if content["encoding"] != "base64" {
+            return Err(Error::InvalidResponse);
+        }
+        let encoded = content["content"].as_str().ok_or(Error::InvalidResponse)?;
+        let bytes = STANDARD
+            .decode(encoded.replace('\n', ""))
+            .map_err(|_| Error::InvalidResponse)?;
+        if bytes.len() > MAX_WORKFLOW_FILE_BYTES {
+            return Err(Error::InvalidResponse);
+        }
+        let file = Arc::new(bytes);
+        // The branch can move between the listing and this read.
+        if let Some(key) = key.filter(|(_, blob)| content["sha"] == blob.as_str()) {
+            self.files
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, file.clone());
+        }
+        Ok(file)
     }
 
     async fn triggerable_workflow(
@@ -786,13 +867,21 @@ impl TektonClient {
         }
         url.query_pairs_mut()
             .extend_pairs(query.iter().map(|(key, value)| (key, value)));
-        self.http_json(
-            self.external
-                .get(url)
-                .bearer_auth(self.forgejo_token.expose()),
-            OperationKind::Read,
-        )
-        .await
+        let _permit = self
+            .fetches
+            .acquire()
+            .await
+            .map_err(|_| Error::CapacityExhausted)?;
+        let bytes = self
+            .fetch(
+                self.external
+                    .get(url)
+                    .bearer_auth(self.forgejo_token.expose()),
+                OperationKind::Read,
+                MAX_RESPONSE_BYTES,
+            )
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
     }
 
     async fn send_pac(
@@ -974,11 +1063,19 @@ impl TektonClient {
         kind: OperationKind,
         limit: usize,
     ) -> Result<Vec<u8>, Error> {
-        let permit = self
+        let _permit = self
             .permits
-            .clone()
-            .try_acquire_owned()
+            .try_acquire()
             .map_err(|_| Error::CapacityExhausted)?;
+        self.fetch(builder, kind, limit).await
+    }
+
+    async fn fetch(
+        &self,
+        builder: reqwest::RequestBuilder,
+        kind: OperationKind,
+        limit: usize,
+    ) -> Result<Vec<u8>, Error> {
         let operation = async {
             let mut response = builder.send().await.map_err(|_| operation_failure(kind))?;
             let status = response.status();
@@ -1022,14 +1119,12 @@ impl TektonClient {
             }
             Ok(bytes)
         };
-        let result = tokio::time::timeout(self.timeout, operation)
+        tokio::time::timeout(self.timeout, operation)
             .await
             .map_err(|_| match kind {
                 OperationKind::Read => Error::Timeout,
                 OperationKind::Mutation => Error::MutationOutcomeUnknown,
-            })?;
-        drop(permit);
-        result
+            })?
     }
 }
 
@@ -1380,9 +1475,17 @@ mod tests {
         truncate_task_source: AtomicBool,
         workflow_triggerable: AtomicBool,
         conflict_cancel: AtomicBool,
+        file_reads: AtomicUsize,
         run_request_count: AtomicUsize,
         stall_run_request: AtomicUsize,
         replace_repository_on_run_request: Mutex<Option<(usize, Vec<Value>)>>,
+    }
+
+    impl MockState {
+        fn workflow_blob(&self) -> String {
+            let triggerable = self.workflow_triggerable.load(Ordering::SeqCst);
+            if triggerable { "a" } else { "b" }.repeat(40)
+        }
     }
 
     async fn mock_upstreams(
@@ -1483,10 +1586,11 @@ mod tests {
                 Json(json!({"default_branch":"main"})).into_response()
             }
             ("GET", "/api/v1/repos/rfhold/repo/contents/.tekton") => Json(json!([
-                {"type":"file","path":".tekton/build.yaml"}
+                {"type":"file","path":".tekton/build.yaml","sha":state.workflow_blob()}
             ]))
             .into_response(),
             ("GET", "/api/v1/repos/rfhold/repo/contents/.tekton/build.yaml") => {
+                state.file_reads.fetch_add(1, Ordering::SeqCst);
                 let event = if state.workflow_triggerable.load(Ordering::SeqCst) {
                     "incoming"
                 } else {
@@ -1495,7 +1599,8 @@ mod tests {
                 let content = STANDARD.encode(format!(
                     "kind: PipelineRun\nmetadata:\n  name: build\n  annotations:\n    pipelinesascode.tekton.dev/on-event: '[{event}]'\n"
                 ));
-                Json(json!({"encoding":"base64","content":content})).into_response()
+                Json(json!({"encoding":"base64","content":content,"sha":state.workflow_blob()}))
+                    .into_response()
             }
             ("POST", "/incoming") => {
                 let body = to_bytes(request.into_body(), 16 * 1024).await.unwrap();
@@ -1534,6 +1639,7 @@ mod tests {
             truncate_task_source: AtomicBool::new(false),
             workflow_triggerable: AtomicBool::new(true),
             conflict_cancel: AtomicBool::new(false),
+            file_reads: AtomicUsize::new(0),
             run_request_count: AtomicUsize::new(0),
             stall_run_request: AtomicUsize::new(0),
             replace_repository_on_run_request: Mutex::new(None),
@@ -2104,6 +2210,26 @@ spec: {}
             Err(Error::NotFound)
         );
         assert!(state.pac_bodies.lock().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_workflow_file_is_read_once() {
+        let (origin, state, server) = mock_server().await;
+        let client = TektonClient::for_test(origin, Duration::from_secs(1));
+        let query = WorkflowListQuery {
+            repository: None,
+            limit: 10,
+        };
+        let first = client.workflows(&query).await.unwrap();
+        assert_eq!(first["result"][0]["triggerable"], true);
+        assert_eq!(client.workflows(&query).await.unwrap(), first);
+        assert_eq!(state.file_reads.load(Ordering::SeqCst), 1);
+
+        state.workflow_triggerable.store(false, Ordering::SeqCst);
+        let changed = client.workflows(&query).await.unwrap();
+        assert_eq!(changed["result"][0]["triggerable"], false);
+        assert_eq!(state.file_reads.load(Ordering::SeqCst), 2);
         server.abort();
     }
 

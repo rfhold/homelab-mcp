@@ -1,6 +1,6 @@
 [package]
 name = "homelab-mcp"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.96"
 
@@ -10,6 +10,7 @@ axum = "0.8.9"
 base64 = "0.22.1"
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = "0.10.4"
+futures-util = "0.3.33"
 getrandom = "0.4.3"
 hex = "0.4.3"
 hmac = "0.13.0"
