@@ -2,15 +2,15 @@
 
 ## Status
 
-The repository implements container, Pulumi, and preview-pipeline foundations. The `preview` stack is deployed by the main pipeline and serves its health endpoints through the default gateway. The `prod` stack is initialized with zero resources and has not been previewed or applied.
+The app pipelines publish images only. After each stack’s cutover, Homelab owns image pins and Pulumi execution in `programs/homelab-mcp`. Keep `infra/pulumi` for comparison and rollback. Never run both deployment paths against the same stack.
 
-Pulumi has applied commit `798dd92` to preview. The approved recording-label and synthetic-group normalization fixes remain undeployed. Production remains declaration-only.
+Both workflows expose the string result `published-images` as compact JSON: `{"image":"cr.holdenitdown.net/rfhold/homelab-mcp@sha256:<digest>"}`. Homelab considers successful pushes for the current `main` commit (`preview`) or highest stable tag (`prod`). An `incoming` run can publish an image but cannot trigger deployment. Each route requires separate activation. Check deployment status in Homelab independently.
+
+The prior deployment workflow applied commit `798dd92` to preview. The recorded production stack had zero resources.
 
 The deployed preview serves health, readiness, hosted OAuth/OIDC routes, authenticated `/mcp`, PostgreSQL-backed runtime state, and the Grafana adapter.
 
 The repository implements the OAuth and MCP contracts with Waltr stable tag `v0.3.12` at `af5f50209f50dc3a74dfdb1d71cd2a24aa910dfb`.
-
-The preview workflow deployed commit `798dd92` successfully.
 
 ## Stack Targets
 
@@ -116,7 +116,7 @@ A namespace Role in `pipelines-as-code` grants only the resource reads required 
 
 Preview retains ownership of the shared `pipelines-as-code/homelab-mcp` Role and its original `homelab-mcp` RoleBinding, whose subject is `homelab-mcp-preview/homelab-mcp`. Production reads that current Role and does not adopt or modify it. Production creates its own `${namespaceName}-tekton` RoleBinding (`homelab-mcp-tekton` with the production configuration), whose only subject is `homelab-mcp/homelab-mcp`. Both bindings use the same unchanged policy. Production requires the preview-owned Role to exist before preview or apply and to remain present afterward. If preview deletes the shared Role, production loses Tekton access too. Keep preview as the sole owner of the shared Role. Preserve preview's original binding and subject.
 
-The CI deployment runs `pulumi up --skip-preview`. Kubernetes cannot reliably admit a new RoleBinding against a Role that exists only in server-side dry-run. Pulumi mock tests verify the binding's exact role and subject.
+Kubernetes cannot reliably admit a new RoleBinding against a Role that exists only in server-side dry-run. Pulumi mock tests verify the binding's exact role and subject.
 
 Run, task, pod, and PAC Repository access is fixed to `pipelines-as-code`. The Role remains namespace-scoped, and every tool action enforces the canonical ownership checks.
 
@@ -132,7 +132,7 @@ The [Kubernetes tool specifications](../kubernetes/README.md) own action behavio
 
 Runtime configuration defines one through 32 exact cluster objects and rejects unknown or credential-like fields. The initial catalog represents Pantheon and Romulus with HTTPS API servers on port 6443.
 
-The Tekton deployment kubeconfig serves only as provider bootstrap authority. The runtime uses dedicated reduced credentials for one combined exact-RBAC ServiceAccount in each target cluster.
+The Homelab deployment kubeconfig serves only as provider bootstrap authority. The runtime uses dedicated reduced credentials for one combined exact-RBAC ServiceAccount in each target cluster.
 
 Each declared runtime ServiceAccount receives cluster-wide fixed reads, workload and Pod `watch`, exact get-only discovery routes, core `pods/log` `get`, and only the approved curated writes. It receives no authority for application wildcards, Secrets, ConfigMaps, arbitrary CRDs, any other Pod subresource, extra pod-log verbs, exec, attach, proxy, port-forward, node writes, force deletion, or general mutations. Kubernetes may separately grant broader authenticated discovery through `system:discovery`; the application grant does not remove inherited defaults.
 
@@ -168,9 +168,7 @@ The workload mounts the JWT read-only and uses a separate memory-backed deploy c
 
 The `deployMachineSshEgressCidrs` stack key controls machine SSH egress. Preview declares only `172.16.0.0/16`. Pulumi creates one NetworkPolicy rule per CIDR and limits each rule to TCP port 22. Production declares an empty list. An absent or empty key adds no machine SSH rule. These source declarations do not prove cluster enforcement, route reachability, SSH authentication, or a machine deploy.
 
-The platform OpenBao and Tekton configuration is live and canary-verified: `auth/kubernetes` uses in-cluster TokenReview, and the exact `pipelines-as-code/openbao-pulumi-admin-v1` ServiceAccount and matching role issue 30-minute-maximum batch tokens carrying only `openbao-pulumi-admin`. The shared `pipelines-as-code/openbao-kubernetes-login` StepAction is also live and converged from homelab commit `8b98da9`. This repository now declares its consumption, but that pipeline revision has not run.
-
-Only `deploy-preview` selects that ServiceAccount. The shared StepAction alone consumes its projected 600-second, audience-bound JWT and writes the validated batch token atomically to a mode-0400 file on a memory-backed same-pod volume. The normal apply step mounts only that session volume, reads the token into `VAULT_TOKEN` immediately before Pulumi, and unsets the variable and removes the file on exit. The explicit Vault provider does not create a child token. Local applies leave the CI token file absent and can continue to supply `VAULT_TOKEN` directly. Kubernetes deployment authentication remains the separately mounted `tekton-cluster-kubeconfig`. Pulumi, Authentik, and Grafana credentials remain separate. CI receives no administrator SSH credential and runs no pyinfra entrypoint. Operator-local bootstrap uses separately held administrator SSH access.
+Earlier platform canaries covered `pipelines-as-code/openbao-pulumi-admin-v1` and the `openbao-kubernetes-login` StepAction at Homelab commit `8b98da9`. Neither app pipeline requests this identity. Homelab must isolate preview OpenBao administration from publication and production. Operator bootstrap requires separate administrator SSH access.
 
 The application-owned SSH mount, CA, role, sign policy, and runtime Kubernetes role remain declarations in this worktree. No repository pipeline run, preview apply of those resources, workload OpenBao login, certificate issue, SSH authentication, bootstrap, or machine deploy has occurred for this change.
 
@@ -178,19 +176,15 @@ Before any apply, verify the exact `openbaoEndpointCidrs` against current routin
 
 ## Preview Pipeline
 
-The service workflows use `pipelinesascode.tekton.dev/task` to import and inline only their referenced shared Tasks from immutable Homelab commits. Both pin `service-pulumi-up-v1` to `db8891ad3b9467db8ff15d80bb931e01c2af2e0d`; the build, manifest and promote Tasks use `c4534af343b43fb0ae60f8772dbbaa9922ac004b`. Installing a cluster Task does not automatically resolve a named `taskRef` during Pipelines as Code processing. Shared Task updates require an explicit consumer pin update and separately approved Task installation before execution; source or cluster availability alone does not prove run health.
+The workflows import `service-build-v1`, `service-manifest-v1` and `service-promote-v1` as needed through `pipelinesascode.tekton.dev/task`. The URLs follow Homelab’s `main` branch via `raw/branch/main`. Changes to shared Tasks on `main` affect subsequent runs without a consumer update.
 
-`.tekton/homelab-mcp-preview.yaml` targets `main` push and incoming events. It owns image builds and preview deployment. The separate stable-tag pipeline owns production promotion.
+`.tekton/homelab-mcp-preview.yaml` targets `main` push and `incoming` events.
 
 The pipeline clones the requested revision and scans Cargo, container, Tekton, and Pulumi inputs for private key patterns. Independent `service-build-v1` invocations then build amd64 and arm64 on their native builders, with private Git credentials in a read-only Secret workspace. Each build verifies architecture, Linux OS, runtime user, and OCI revision before publishing its `<full-SHA>-<arch>` alias. `service-manifest-v1` consumes the immutable build results in amd64,arm64 order, verifies both platforms, and publishes the joined `<full-SHA>` alias without a `preview-` prefix.
 
-`service-pulumi-up-v1` receives the joined immutable index under `image`, performs a frozen dependency install, and runs direct `pulumi up --stack preview --yes --skip-preview`. It retains fixed Pulumi, Authentik, Grafana, and kubeconfig inputs. Authentik and Grafana are enabled; the Task maps `GRAFANA_TOKEN` to `GRAFANA_AUTH`. Only `deploy-preview` selects `openbao-pulumi-admin-v1` through `taskRunSpecs[].serviceAccountName`, retains its 25-minute timeout, and enables the shared Task's bounded OpenBao login and token cleanup. This source-declared flow has not yet run and does not add preview deployment evidence.
+Cancellation can leave image aliases in the registry and active work on remote BuildKit builders. Before an authorized retry, check builder status and registry digests with separate read approval. Inspect any Homelab deployment separately. Rollback requires explicit approval.
 
-The four shared Tasks (`service-build-v1`, `service-manifest-v1`, `service-promote-v1`, and `service-pulumi-up-v1`) require a separately approved installation from the homelab repository into `pipelines-as-code` before these workflows can run. These declarations do not install them. Deployment has no test, lint, separate Pulumi preview, or packaged kubectl/NSS/SSH smoke-test task; Docker packaging and local suites remain unchanged.
-
-A failed or cancelled PipelineRun does not prove rollback or the absence of external effects. Completed architecture, commit, or release image publications and Pulumi changes can remain. Remote BuildKit work can continue or finish after cancellation; confirm its status separately. Before an authorized retry, inspect registry aliases and immutable digests with target-specific read authority. Separately inspect remote BuildKit status and Pulumi stack pending operations and current resources under appropriate authority. Retries, deployments, and rollbacks each require appropriate target-specific authority; the workflow promises no automatic rollback.
-
-The main preview workflow completed successfully for commit `798dd92` and applied the preview stack.
+The prior preview workflow applied commit `798dd92` to the preview stack.
 
 That run proves image delivery, runtime startup, PostgreSQL-backed readiness, public health/readiness, OAuth metadata, and the unauthenticated MCP Bearer challenge. It does not prove browser login, token issuance or refresh, authenticated MCP calls, or live LogQL behavior.
 
@@ -198,7 +192,7 @@ That run proves image delivery, runtime startup, PostgreSQL-backed readiness, pu
 
 `.tekton/homelab-mcp-release.yaml` accepts only push events for stable `vX.Y.Z` tags with no prerelease, build suffix, or leading-zero component. This is a source-declared release path, not evidence that production has been deployed.
 
-A local `prod` preview is optional. Before release tag publication, verify that the preview-owned Tekton Role exists with the approved policy. Review the declarations and mock tests for the exact production binding and subject. If the Role is absent, stop. Production does not adopt preview resources or change the preview binding. The release pipeline runs `pulumi up --skip-preview`.
+Before release tag publication, verify that the preview-owned Tekton Role exists with the approved policy. Review the declarations and mock tests for the exact production binding and subject. If the Role is absent, stop. Production leaves preview resources and its RoleBinding intact.
 
 Release order and stop conditions:
 
@@ -206,9 +200,9 @@ Release order and stop conditions:
 2. Create an annotated OpenPGP-signed stable tag whose version equals the root `Cargo.toml` `[package]` version. Tag creation and publication require separate authority. CI verifies the signature against only `homelab-mcp-release-trusted-signers/signing-key.asc`, the tag-to-event SHA and checked-out HEAD, ancestry from `origin/main`, and the package version. It also scans tracked deployment and runtime inputs for private credential material.
 3. `service-promote-v1` resolves the bare-SHA index once to a SHA-256 digest. Read the index and both `linux/amd64` and `linux/arm64` configurations through that immutable reference. Each must declare its expected architecture, Linux OS, runtime user `65532:65532`, and the exact OCI revision. A failed check stops promotion.
 4. Accept the version alias only if absent with an explicit registry `MANIFEST_UNKNOWN` response or already equal to the resolved digest. Authentication failures, network errors, ambiguous HTTP errors, and conflicting aliases stop the run. Copy only the digest reference to `vX.Y.Z`, then verify that the alias still resolves to the identical index digest. No floating stable alias is published.
-5. Pass the promotion result map (`image`) to `service-pulumi-up-v1` and apply `prod` with `image=cr.holdenitdown.net/rfhold/homelab-mcp@sha256:<digest>`, not the version tag. The deployment Task retains the existing Pulumi, Authentik, Grafana, and Kubernetes credential boundary, with Authentik and Grafana enabled and OpenBao disabled. Production keeps Ceph disabled, OpenBao disabled, and machine SSH egress empty. It needs no OpenBao login, token mount, SSH CA/role creation, or privileged OpenBao CI ServiceAccount.
+5. The release pipeline reports the `image` digest from `service-promote-v1`. Production keeps Ceph and OpenBao disabled and machine SSH egress empty.
 
-Required delivery inputs in `pipelines-as-code` are the PAC-provided Git authentication Secret, registry pull/push authentication available to the normal pipeline ServiceAccount, `homelab-mcp-release-trusted-signers` containing public key `signing-key.asc`, `tekton-cluster-kubeconfig`, `pulumi-credentials`, `authentik-credentials`, and `grafana-credentials` with `GRAFANA_URL` and `GRAFANA_TOKEN`. The kubeconfig must retain the approved Pantheon/Romulus provider contexts and exact production provisioning authority. The release pipeline does not create or expand these credentials or RBAC.
+Publication requires the Pipelines as Code Git authentication Secret and registry access. Release verification also requires the approved public key `signing-key.asc` in `homelab-mcp-release-trusted-signers`. Keep Kubernetes, Pulumi, Grafana and Authentik deployment credentials outside the app pipelines.
 
 The `prod` stack must have its own initialized `homelab-mcp-forgejo-token` and `homelab-mcp-pac-incoming-secret` Stashes, or receive `FORGEJO_HOLDENITDOWN_TOKEN` and `PAC_INCOMING_SECRET` through the existing authorized environment credential channel on first creation. Preview Stashes are not production credentials. Credential preparation, signer provisioning, release execution, and runtime verification remain separate steps.
 
@@ -238,7 +232,7 @@ Commit `798dd92` is deployed to preview. An authenticated `alert-rule.list` call
 
 ## Delivery Inputs
 
-Tekton maps a Grafana bootstrap credential that can create the declared service account and token. The pipeline must not persist it in build output.
+Homelab deployment requires a Grafana bootstrap credential for service account and token creation. Keep this credential outside image builds.
 
 BuildKit receives private Git credentials through secure secret mounts. The build must not copy those credentials into image layers or logs.
 

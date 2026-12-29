@@ -72,7 +72,7 @@ Do not use the old standalone `docker run` smoke sequence for the new binary. St
 | Pulumi policy | Immutable images, HTTPS origins, wrapping-key versions, strict normalized Kubernetes and Ceph cluster configuration, Editor service-account declaration, and stack configuration safety. |
 | Pulumi topology | Namespace, backups, CNPG, Authentik, Grafana, Kubernetes identities and exact RBAC, Ceph credential Stashes, Secrets, workload hardening, egress, Service, and route. |
 | Current container runtime | Multi-architecture image delivery succeeded; the preview pod is ready with zero restarts. |
-| Current preview pipeline | Seven tasks passed, Pulumi applied preview, health/readiness return 200, OAuth metadata is live, and unauthenticated `/mcp` returns the required Bearer challenge. |
+| Historical preview pipeline | Seven tasks passed, Pulumi applied preview, health/readiness return 200, OAuth metadata is live, and unauthenticated `/mcp` returns the required Bearer challenge. |
 
 ## Required Test Layers
 
@@ -288,7 +288,7 @@ The [machine deploy documentation](../deploys/README.md) defines locally impleme
 
 The locked Python tests cover the exact two-entry catalog, Debian/Ubuntu/Arch metadata, strict inventory shape, existing credential files, CA public-key rejection, fixed sudoers and sshd policy, and bounded system-information commands.
 
-Pulumi mocks cover preview-only OpenBao enablement, the Ed25519 user CA, user-certificate-only role, 15-minute limits, sign-only workload policy, projected workload JWT, memory-backed credential volume, runtime environment, egress declaration, locked image content, and CI identity isolation. Pipeline source-shape regex assertions cover deploy-only selection and timeout for `openbao-pulumi-admin-v1`, the projected 600-second JWT volume, exact shared StepAction parameters, memory-only session handoff, bounded `VAULT_TOKEN` loading and cleanup, retained kubeconfig, and absence of inline login, static OpenBao credentials, or pyinfra execution. Provider mocks confirm CI token-file configuration is not embedded in the application program, preserving ordinary local `VAULT_TOKEN` authentication. These assertions do not execute the StepAction or an OpenBao login.
+Pulumi mocks cover preview-only OpenBao enablement, the Ed25519 user CA, user-certificate-only role, 15-minute limits, sign-only workload policy, projected workload JWT, memory-backed credential volume, runtime environment, egress declaration, locked image content, and CI identity isolation. Pipeline tests check that both workflows report `published-images` and omit deployment credentials and OpenBao access. These checks do not verify effective cluster permissions. Provider mocks confirm that the application program omits CI token-file configuration.
 
 The evidence layers remain distinct:
 

@@ -148,7 +148,9 @@ globalThis.fetch = async (url, options = {}) => {
     const result = Bun.spawnSync([process.execPath, scriptPath], {
       env: { ...process.env, DOCKER_CONFIG: directory, REVISION: revision, VERSION: overrides.RELEASE_TAG ?? "v0.1.0", IMAGES: JSON.stringify([{ key: "image", repository, platforms: ["amd64", "arm64"], user: "65532:65532" }]), IMAGES_RESULT: output, SCENARIO: scenario, CALLS: calls },
     });
-    const value = existsSync(output) ? JSON.parse(readFileSync(output, "utf8")).image : undefined;
+    const raw = existsSync(output) ? readFileSync(output, "utf8") : undefined;
+    const value = raw === undefined ? undefined : JSON.parse(raw).image;
+    if (result.exitCode === 0) expect(raw).toBe(JSON.stringify({ image: value }));
     return { status: result.exitCode, error: result.stderr.toString(), calls: readFileSync(calls, "utf8"), image: value, result: value ?? "" };
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -156,7 +158,15 @@ globalThis.fetch = async (url, options = {}) => {
 }
 
 describe("signed stable release pipeline", () => {
-  test("delegates metadata verification and promotion to the installed shared Task", () => {
+  test("imports preview and release Tasks from Homelab main", () => {
+    const preview = Bun.YAML.parse(readFileSync(join(import.meta.dir, "homelab-mcp-preview.yaml"), "utf8")) as typeof pipeline;
+    const annotation = "pipelinesascode.tekton.dev/task";
+    const base = "https://git.holdenitdown.net/rfhold/homelab/raw/branch/main/src/components/tekton-tasks";
+    expect(preview.metadata.annotations[annotation]).toBe(`[${base}/service-build-v1.yaml, ${base}/service-manifest-v1.yaml]`);
+    expect(pipeline.metadata.annotations[annotation]).toBe(`[${base}/service-promote-v1.yaml]`);
+  });
+
+  test("delegates metadata verification and promotion to the shared Task", () => {
     const promotion = task("promote-release");
     expect((promotion as any).taskRef).toEqual({ name: "service-promote-v1" });
     expect(promotion.taskSpec).toBeUndefined();
@@ -174,13 +184,12 @@ describe("signed stable release pipeline", () => {
     }
   });
 
-  test("has only fetch, policy, scan, digest promotion and production apply", () => {
-    expect(tasks.map((entry: any) => entry.name)).toEqual(["fetch-repository", "validate-release", "scan-private-material", "promote-release", "deploy-production"]);
+  test("has only fetch, policy, scan, and digest promotion", () => {
+    expect(tasks.map((entry: any) => entry.name)).toEqual(["fetch-repository", "validate-release", "scan-private-material", "promote-release"]);
     expect(source).not.toMatch(/buildctl|buildkit|manifest-tool|docker build|cargo build|:latest.*homelab-mcp/);
     expect(pipeline.metadata.annotations["pipelinesascode.tekton.dev/on-cel-expression"]).toContain('event == "push"');
     expect(pipeline.metadata.annotations["pipelinesascode.tekton.dev/on-cel-expression"]).toContain("^refs/tags/v(0|[1-9][0-9]*)");
     expect(task("promote-release").runAfter).toEqual(["validate-release", "scan-private-material"]);
-    expect(task("deploy-production").runAfter).toEqual(["promote-release"]);
   });
 
   test("requires trusted annotated signature, exact SHA, main ancestry and root package version", () => {
@@ -211,15 +220,11 @@ describe("signed stable release pipeline", () => {
     expect(validate("valid", "0.1.0", "refs/tags/v0.1.0-rc.1")).not.toBe(0);
   });
 
-  test("uses the existing bounded apply and credential boundary without OpenBao privileges", () => {
-    const deploy = task("deploy-production");
-    expect((deploy as any).taskRef).toEqual({ name: "service-pulumi-up-v1" });
-    expect(deploy.taskSpec).toBeUndefined();
-    expect(Object.fromEntries(deploy.params.map((param: any) => [param.name, param.value]))).toEqual({
-      "source-subdir": "infra/pulumi", stack: "prod", "image-config": "$(tasks.promote-release.results.images)",
-      "authentik-enabled": "true", "grafana-enabled": "true", "openbao-enabled": "false",
-    });
-    expect(source).not.toMatch(/pulumi preview|openbao-pulumi|openbao-login|VAULT_TOKEN|serviceAccountName:/);
+  test("reports the promotion map without deployment access", () => {
+    expect(pipeline.spec.pipelineSpec.results).toEqual([
+      { name: "published-images", type: "string", value: "$(tasks.promote-release.results.images)" },
+    ]);
+    expect(source).not.toMatch(/service-pulumi|deploy-production|pulumi (preview|up)|openbao|VAULT_TOKEN|serviceAccountName:|kubeconfig|(?:pulumi|authentik|grafana)-credentials/i);
   });
 
   test("copies only the immutable preview index and verifies both Linux architectures", () => {

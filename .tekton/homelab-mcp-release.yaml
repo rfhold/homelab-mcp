@@ -3,17 +3,12 @@ kind: PipelineRun
 metadata:
   name: homelab-mcp-release
   annotations:
-    pipelinesascode.tekton.dev/task: "[https://git.holdenitdown.net/rfhold/homelab/raw/commit/c4534af343b43fb0ae60f8772dbbaa9922ac004b/src/components/tekton-tasks/service-promote-v1.yaml, https://git.holdenitdown.net/rfhold/homelab/raw/commit/db8891ad3b9467db8ff15d80bb931e01c2af2e0d/src/components/tekton-tasks/service-pulumi-up-v1.yaml]"
+    pipelinesascode.tekton.dev/task: "[https://git.holdenitdown.net/rfhold/homelab/raw/branch/main/src/components/tekton-tasks/service-promote-v1.yaml]"
     pipelinesascode.tekton.dev/on-cel-expression: 'event == "push" && target_branch.matches("^refs/tags/v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")'
     pipelinesascode.tekton.dev/max-keep-runs: "10"
 spec:
   taskRunSpecs:
     - pipelineTaskName: promote-release
-      podTemplate:
-        nodeSelector:
-          kubernetes.io/arch: amd64
-    - pipelineTaskName: deploy-production
-      timeout: 25m0s
       podTemplate:
         nodeSelector:
           kubernetes.io/arch: amd64
@@ -32,6 +27,10 @@ spec:
         type: string
     workspaces:
       - name: source
+    results:
+      - name: published-images
+        type: string
+        value: '$(tasks.promote-release.results.images)'
     tasks:
       - name: fetch-repository
         retries: 1
@@ -184,28 +183,6 @@ spec:
             value: "$(tasks.validate-release.results.tag)"
           - name: images
             value: '[{"key":"image","repository":"cr.holdenitdown.net/rfhold/homelab-mcp","platforms":["amd64","arm64"],"user":"65532:65532"}]'
-
-      - name: deploy-production
-        runAfter: [promote-release]
-        retries: 1
-        taskRef:
-          name: service-pulumi-up-v1
-        params:
-          - name: source-subdir
-            value: "infra/pulumi"
-          - name: stack
-            value: "prod"
-          - name: image-config
-            value: "$(tasks.promote-release.results.images)"
-          - name: authentik-enabled
-            value: "true"
-          - name: grafana-enabled
-            value: "true"
-          - name: openbao-enabled
-            value: "false"
-        workspaces:
-          - name: source
-            workspace: source
   workspaces:
     - name: source
       volumeClaimTemplate:

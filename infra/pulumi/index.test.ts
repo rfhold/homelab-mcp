@@ -1283,15 +1283,15 @@ describe("standalone resource topology", () => {
     assert.doesNotMatch(source, /export const .*?(?:token|password|secret|key)/i);
   });
 
-  test("pipeline applies the separately previewed stack without an inline preview", () => {
+  test("preview publishes the index digest without deployment access", () => {
     const pipeline = readFileSync(
       join(__dirname, "..", "..", ".tekton", "homelab-mcp-preview.yaml"),
       "utf8",
     );
-    assert.doesNotMatch(pipeline, /pulumi preview/);
-    assert.match(pipeline, /raw\/commit\/[0-9a-f]{40}\/src\/components\/tekton-tasks\/service-pulumi-up-v1\.yaml/);
-    assert.match(pipeline, /- name: deploy-preview[\s\S]*taskRef:\n\s+name: service-pulumi-up-v1[\s\S]*- name: stack\n\s+value: "preview"/);
-    assert.match(pipeline, /- name: image-config\n\s+value: '\{"image":"\$\(tasks\.create-manifest\.results\.image\)"\}'/);
+    assert.match(pipeline, /raw\/commit\/[0-9a-f]{40}\/src\/components\/tekton-tasks\/service-manifest-v1\.yaml/);
+    assert.match(pipeline, /name: published-images\s+type: string\s+value: '\$\(tasks\.report-images\.results\.images\)'/);
+    assert.match(pipeline, /value: '\{"image":"\$\(tasks\.create-manifest\.results\.image\)"\}'/);
+    assert.doesNotMatch(pipeline, /service-pulumi|deploy-preview|pulumi (preview|up)|policyJson|openbao|VAULT_TOKEN|BAO_TOKEN|serviceAccount(?:Name|Token):|kubeconfig|(?:pulumi|authentik|grafana)-credentials/i);
   });
 
   test("pins and verifies the multi-architecture kubectl image input", () => {
@@ -1321,7 +1321,7 @@ describe("standalone resource topology", () => {
     assert.doesNotMatch(dockerfile, /(?:stable\.txt|latest|apt-get install[^\n]*kubectl)/);
   });
 
-  test("packages a locked offline deploy runtime and isolates the CI OpenBao identity", () => {
+  test("packages a locked offline deploy runtime without machine deployment in CI", () => {
     const dockerfile = readFileSync(join(__dirname, "..", "..", "Dockerfile"), "utf8");
     assert.match(dockerfile, /ARG UV_VERSION=0\.11\.15/);
     assert.match(dockerfile, /uv-\$\{UV_VERSION\}\.data\/scripts\/uv \/usr\/local\/bin\/uv/);
@@ -1338,25 +1338,6 @@ describe("standalone resource topology", () => {
     assert.match(dockerfile, /install -d -o 65532 -g 65532 \/data/);
     assert.match(dockerfile, /USER 65532:65532/);
     const pipeline = readFileSync(join(__dirname, "..", "..", ".tekton", "homelab-mcp-preview.yaml"), "utf8");
-    const taskRunSpecs = pipeline.slice(
-      pipeline.indexOf("  taskRunSpecs:"),
-      pipeline.indexOf("  timeouts:"),
-    );
-    assert.match(taskRunSpecs, /pipelineTaskName: deploy-preview\n\s+serviceAccountName: openbao-pulumi-admin-v1/);
-    assert.equal((pipeline.match(/serviceAccountName: openbao-pulumi-admin-v1/g) ?? []).length, 1);
-    assert.match(taskRunSpecs, /serviceAccountName: openbao-pulumi-admin-v1\n\s+timeout: 25m0s/);
-    assert.equal((pipeline.match(/timeout: 25m0s/g) ?? []).length, 1);
-    assert.match(taskRunSpecs, /serviceAccountName: openbao-pulumi-admin-v1[\s\S]*kubernetes\.io\/arch: amd64/);
-
-    const deployStart = pipeline.indexOf("      - name: deploy-preview");
-    const deployEnd = pipeline.indexOf("\n  workspaces:", deployStart);
-    assert.ok(deployStart >= 0 && deployEnd > deployStart);
-    const deployTask = pipeline.slice(deployStart, deployEnd);
-    const outsideDeployTask = pipeline.slice(0, deployStart) + pipeline.slice(deployEnd);
-    assert.match(deployTask, /taskRef:\n\s+name: service-pulumi-up-v1/);
-    assert.match(deployTask, /- name: openbao-enabled\n\s+value: "true"/);
-    assert.doesNotMatch(outsideDeployTask, /- name: openbao-enabled/);
-    assert.doesNotMatch(pipeline, /(?:openbao-ci-jwt|openbao-ci-session|openbao-pulumi-credentials)/);
     assert.doesNotMatch(pipeline, /(?:uv lock --check|python -m unittest discover)/);
     assert.doesNotMatch(pipeline, /(?:ssh-keyscan|pyinfra\s|deploys\/entrypoints)/);
   });

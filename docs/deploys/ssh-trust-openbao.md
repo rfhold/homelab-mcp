@@ -24,7 +24,7 @@ The request fixes `cert_type=user`, `valid_principals=homelab`, and `ttl=15m`. T
 
 ## Workload Authentication
 
-The live platform Kubernetes auth backend and Tekton CI identity are separate from this application workload identity. Platform ownership and positive/negative canaries establish `pipelines-as-code/openbao-pulumi-admin-v1` for Pulumi administration. The shared `openbao-kubernetes-login` StepAction is live and converged; this repository's use of its memory-only same-pod token file and apply-step `VAULT_TOKEN` export remains source-declared and has not run.
+The application workload identity remains separate from platform administration. Neither app pipeline requests an OpenBao session or selects the legacy `openbao-pulumi-admin-v1` ServiceAccount. See [deployment](../operations/deployment.md) for the Homelab handoff.
 
 Pulumi preview declarations project a 600-second ServiceAccount token. Its audience comes from `homelab-mcp:openbaoAudience`. The application reads this JWT from `HOMELAB_MCP_OPENBAO_JWT_PATH`.
 
