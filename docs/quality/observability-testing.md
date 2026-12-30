@@ -2,7 +2,7 @@
 
 ## Current Evidence
 
-The current worktree has local unit, schema, mock HTTP, and Pulumi mock coverage. Preview commit `798dd92` deployed successfully. An authenticated `alert-rule.list` call returned at least 100 entries. An authenticated `recording-rule.list` call returned `invalid_response` with `limit: 1`. The approved label and synthetic-group normalization fixes have not been deployed or verified live.
+This repository covers unit, schema and mock HTTP tests. Homelab owns the Pulumi mocks. Preview commit `798dd92` deployed successfully. An authenticated `alert-rule.list` call returned at least 100 entries. An authenticated `recording-rule.list` call returned `invalid_response` with `limit: 1`. The approved label and synthetic-group normalization fixes have not been deployed or verified live.
 
 ## Local Commands
 
@@ -15,13 +15,7 @@ cargo +1.96.0 clippy --locked --all-targets --all-features -- -D warnings
 cargo +1.96.0 test --locked --all-features
 ```
 
-Run the Pulumi checks from `infra/pulumi`:
-
-```bash
-bun install --frozen-lockfile
-bun run build
-bun test index.test.ts
-```
+Homelab owns the Pulumi declarations and mock tests in `programs/homelab-mcp`.
 
 For a documentation-only change, also run:
 

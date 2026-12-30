@@ -35,14 +35,7 @@ Historical coordinator evidence records 111 passing standard tests for Kuri `mcp
 
 Historical Docker runtime and Tekton image-build evidence covers the earlier reviewed Kuri Git pin, not the Waltr source. Rust tests run directly through Cargo rather than through a Docker target or a dedicated Tekton test task.
 
-Run Pulumi checks from the repository root:
-
-```bash
-cd infra/pulumi
-bun install --frozen-lockfile
-bun run build
-bun test index.test.ts
-```
+Homelab owns the Pulumi declarations and mock tests in `programs/homelab-mcp`.
 
 Run locked Python and fixture declaration checks from the repository root:
 
@@ -288,7 +281,7 @@ The [machine deploy documentation](../deploys/README.md) defines locally impleme
 
 The locked Python tests cover the exact two-entry catalog, Debian/Ubuntu/Arch metadata, strict inventory shape, existing credential files, CA public-key rejection, fixed sudoers and sshd policy, and bounded system-information commands.
 
-Pulumi mocks cover preview-only OpenBao enablement, the Ed25519 user CA, user-certificate-only role, 15-minute limits, sign-only workload policy, projected workload JWT, memory-backed credential volume, runtime environment, egress declaration, locked image content, and CI identity isolation. Pipeline tests check that both workflows report `published-images` and omit deployment credentials and OpenBao access. These checks do not verify effective cluster permissions. Provider mocks confirm that the application program omits CI token-file configuration.
+Pulumi mocks cover preview-only OpenBao enablement, the Ed25519 user CA, user-certificate-only role, 15-minute limits, sign-only workload policy, projected workload JWT, memory-backed credential volume, runtime environment, egress declaration, locked image content, and CI identity isolation. Pipeline tests check that both workflows report `published-images` and omit deployment credentials and OpenBao access. These checks do not verify effective cluster permissions. Provider mocks confirm that the Homelab program omits CI token-file configuration.
 
 The evidence layers remain distinct:
 
@@ -297,7 +290,7 @@ The evidence layers remain distinct:
 | Rust and Python | Local unit, mock HTTP, fixed-process, and contract tests. |
 | Platform OpenBao and Tekton identity | Live and positive/negative canary-verified outside this repository: Kubernetes auth, exact CI ServiceAccount binding, audience, and policy are established. |
 | Consumer pipeline identity | Shared StepAction consumption and same-pod `VAULT_TOKEN` handoff are source-declared and locally shape-tested; this revision has not run. |
-| Application Pulumi | Declaration-only mock tests for the SSH resources and workload identity; no apply evidence for this subsystem. |
+| Homelab Pulumi | Declaration-only mock tests for the SSH resources and workload identity; no apply evidence for this subsystem. |
 | Compose fixtures | Configuration validation only; images were not pulled or executed. |
 | Container deploy runtime | Image declarations and package checks; no pyinfra container execution evidence. |
 | OpenBao and SSH | No live application workload login, signing request, certificate authentication, or host connection evidence. |

@@ -47,14 +47,7 @@ DOCKER_BUILDKIT=1 docker build \
 
 The secret source files must exist. BuildKit mounts them only for Cargo's fetch/build step.
 
-Run Pulumi type checks and mock tests:
-
-```bash
-cd infra/pulumi
-bun install --frozen-lockfile
-bun run build
-bun test index.test.ts
-```
+Homelab owns the Pulumi declarations and mock tests in `programs/homelab-mcp`.
 
 Run deploy project checks without contacting a machine:
 
@@ -82,4 +75,4 @@ For documentation-only changes:
 
 Do not commit, push, preview, deploy, or mutate an external system without explicit authority.
 
-The `preview` stack is deployed by the main pipeline. The `prod` stack is initialized with zero resources. Do not run `pulumi preview` or `pulumi up` without explicit target-specific authority.
+The app pipelines publish images only. Homelab deploys both stacks. Do not run `pulumi preview` or `pulumi up` without explicit target-specific authority.

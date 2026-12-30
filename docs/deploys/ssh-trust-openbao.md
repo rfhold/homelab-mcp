@@ -69,8 +69,8 @@ OpenBao requests require an HTTPS root origin, reject redirects and proxies, and
 - `OPENBAO_JWT_PATH`
 - `OPENBAO_REQUEST_TIMEOUT_MS`
 
-`infra/pulumi/index.ts` supplies these values from `deployRoot`, `deployTempRoot`, and the `openbao*` stack configuration keys. `infra/pulumi/policy.ts` validates safe path segments, CIDRs, ports, and preview-only enablement.
+Homelab’s `programs/homelab-mcp/index.ts` supplies these values from `deployRoot`, `deployTempRoot`, and the `openbao*` stack configuration keys. Homelab’s `programs/homelab-mcp/policy.ts` validates safe path segments, CIDRs, ports, and preview-only enablement.
 
 Preview declarations enable the application-owned SSH mount, CA, role, sign policy, and runtime Kubernetes role. They remain unapplied and unverified, including the explicit 30-second not-before declaration. Production configuration sets `openbaoEnabled: false` and `openbaoCreateSshMount: false`; production also remains unapplied.
 
-The declared `openbaoEndpointCidrs` need independent verification before any apply. Vault provider `7.11.0` is the exact platform-tested version, but Pulumi mocks prove only this repository's declaration shape. They do not prove network reachability, the first apply, application-owned OpenBao resources, certificate issuance, or SSH login.
+The declared `openbaoEndpointCidrs` need independent verification before any apply. Vault provider `7.11.0` is the exact platform-tested version, but Pulumi mocks prove only the Homelab declaration shape. They do not prove network reachability, the first apply, application-owned OpenBao resources, certificate issuance, or SSH login.

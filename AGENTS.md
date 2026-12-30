@@ -4,8 +4,7 @@
 | --- | --- |
 | [src/](src/) | Rust 1.96 application composition, hosted OAuth, MCP server, shared services, and integration-owned adapters. |
 | [Dockerfile](Dockerfile) | Multi-stage Rust build and non-root Debian runtime image. |
-| [infra/pulumi/](infra/pulumi/) | Preview and production declarations and mock tests for migration checks and rollback. |
-| [.tekton/](.tekton/) | Main builds and signed stable-tag promotions publish image digests. Homelab owns deployment after cutover. |
+| [.tekton/](.tekton/) | Main builds and signed stable-tag promotions publish image digests. Homelab owns deployment in `programs/homelab-mcp`. |
 | [.agents/skills/pyinfra/](.agents/skills/pyinfra/) | Project-local pyinfra 3.x authoring guidance and deploy safety routes. |
 | [docs/](docs/) | Repository architecture, behavior contracts, operations, quality evidence, and the active implementation plan. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Verified local commands and contribution boundaries. |

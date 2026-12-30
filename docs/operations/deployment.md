@@ -2,7 +2,7 @@
 
 ## Status
 
-The app pipelines publish images only. After each stack’s cutover, Homelab owns image pins and Pulumi execution in `programs/homelab-mcp`. Keep `infra/pulumi` for comparison and rollback. Never run both deployment paths against the same stack.
+The app pipelines publish images only. Homelab owns image pins and Pulumi execution in `programs/homelab-mcp`.
 
 Both workflows expose the string result `published-images` as compact JSON: `{"image":"cr.holdenitdown.net/rfhold/homelab-mcp@sha256:<digest>"}`. Homelab considers successful pushes for the current `main` commit (`preview`) or highest stable tag (`prod`). An `incoming` run can publish an image but cannot trigger deployment. Each route requires separate activation. Check deployment status in Homelab independently.
 
@@ -19,7 +19,7 @@ The repository implements the OAuth and MCP contracts with Waltr stable tag `v0.
 | Preview | `homelab-mcp-preview` | `preview-homelab-mcp.holdenitdown.net` |
 | Production | `homelab-mcp` | `homelab-mcp.holdenitdown.net` |
 
-`infra/pulumi/` defines both stacks with Pulumi TypeScript and Bun. Stack files store webhook secrets as Pulumi ciphertext. CI supplies the immutable image reference.
+Homelab defines both stacks in `programs/homelab-mcp` with Pulumi TypeScript and Bun. Stack files store webhook secrets as Pulumi ciphertext. Homelab supplies the immutable image reference.
 
 ## Declared Resources
 
@@ -102,7 +102,7 @@ For rollback, disable the contact point first. Remove the secret and restart all
 
 ## Tekton Access
 
-The worktree implements the Tekton runtime and Pulumi declarations in this section. They remain unapplied; production remains unapplied.
+This repository implements the Tekton runtime. Homelab owns the Pulumi declarations. They remain unapplied; production remains unapplied.
 
 The [Tekton tool specifications](../tekton/README.md) own action behavior, authority checks, and mutation outcomes. This section owns the deployment and credential boundaries.
 
@@ -126,7 +126,7 @@ Local Pulumi mocks can verify declarations but cannot verify effective cluster a
 
 ## Kubernetes Access
 
-The Kubernetes runtime, OAuth wiring, container support, Pulumi declarations, and local tests exist in the worktree. They have not been deployed or verified through browser, live-cluster, or effective-RBAC checks. Production remains unapplied.
+This repository contains the Kubernetes runtime, OAuth wiring, container support and local tests. Homelab owns the Pulumi declarations. They have not been deployed or verified through browser, live-cluster, or effective-RBAC checks. Production remains unapplied.
 
 The [Kubernetes tool specifications](../kubernetes/README.md) own action behavior and limits. The [deployment and RBAC contract](../kubernetes/spec/deployment-rbac.md) owns cluster credentials, exact permissions, process isolation, and operational gates.
 
@@ -146,7 +146,7 @@ Before any preview apply, an authorized operator must review the exact catalog, 
 
 ## Ceph Dashboard Access
 
-The worktree implements the Ceph Dashboard runtime and preview-only Pulumi declarations. Local Rust and Pulumi checks pass. An authorized targeted preview apply seeded four Stashes from shared Dashboard administrator credentials. It updated two provider state records but did not update the application Secret, Deployment, or another Kubernetes resource. No Dashboard account creation, authenticated Ceph read, live Ceph mutation, or preview rollout has occurred.
+This repository implements the Ceph Dashboard runtime. Homelab owns the preview-only Pulumi declarations. Local Rust and Pulumi checks pass. An authorized targeted preview apply seeded four Stashes from shared Dashboard administrator credentials. It updated two provider state records but did not update the application Secret, Deployment, or another Kubernetes resource. No Dashboard account creation, authenticated Ceph read, live Ceph mutation, or preview rollout has occurred.
 
 The [Ceph deployment and access contract](../ceph/spec/deployment-access.md) owns the preview declarations, dedicated per-cluster Dashboard users, Pulumi Stash credential delivery, fixed existing HTTPS destinations, production exclusion, and independent approval gates. The [Ceph tool specifications](../ceph/README.md) own action behavior and mutation safety.
 
@@ -158,7 +158,7 @@ Dedicated Dashboard account creation, a full preview Pulumi apply, authenticated
 
 The worktree implements the machine inventory and deploy runtime. [Machine deploy documentation](../deploys/README.md) owns inventory, bootstrap, host trust, and execution contracts.
 
-`infra/pulumi/index.ts` declares OpenBao resources only when `openbaoEnabled` passes `validateOpenBaoStack`. Preview enables the SSH mount, Ed25519 user CA, user-certificate role, sign-only policy, and Kubernetes auth role. Production disables OpenBao resources and remains unapplied.
+Homelab’s `programs/homelab-mcp/index.ts` declares OpenBao resources only when `openbaoEnabled` passes `validateOpenBaoStack`. Preview enables the SSH mount, Ed25519 user CA, user-certificate role, sign-only policy, and Kubernetes auth role. Production disables OpenBao resources and remains unapplied.
 
 The application ServiceAccount receives a projected 600-second JWT with the declared OpenBao audience. The OpenBao role binds that exact ServiceAccount and namespace. Its service token can update only the configured SSH signing route.
 
@@ -170,7 +170,7 @@ The `deployMachineSshEgressCidrs` stack key controls machine SSH egress. Preview
 
 Earlier platform canaries covered `pipelines-as-code/openbao-pulumi-admin-v1` and the `openbao-kubernetes-login` StepAction at Homelab commit `8b98da9`. Neither app pipeline requests this identity. Homelab must isolate preview OpenBao administration from publication and production. Operator bootstrap requires separate administrator SSH access.
 
-The application-owned SSH mount, CA, role, sign policy, and runtime Kubernetes role remain declarations in this worktree. No repository pipeline run, preview apply of those resources, workload OpenBao login, certificate issue, SSH authentication, bootstrap, or machine deploy has occurred for this change.
+The application-owned SSH mount, CA, role, sign policy, and runtime Kubernetes role remain declarations in Homelab. No repository pipeline run, preview apply of those resources, workload OpenBao login, certificate issue, SSH authentication, bootstrap, or machine deploy has occurred for this change.
 
 Before any apply, verify the exact `openbaoEndpointCidrs` against current routing. Vault provider `7.11.0` is the exact platform-tested version, but that does not prove this repository's first apply or application resource behavior.
 
@@ -180,7 +180,7 @@ The workflows import `service-build-v1`, `service-manifest-v1` and `service-prom
 
 `.tekton/homelab-mcp-preview.yaml` targets `main` push and `incoming` events.
 
-The pipeline clones the requested revision and scans Cargo, container, Tekton, and Pulumi inputs for private key patterns. Independent `service-build-v1` invocations then build amd64 and arm64 on their native builders, with private Git credentials in a read-only Secret workspace. Each build verifies architecture, Linux OS, runtime user, and OCI revision before publishing its `<full-SHA>-<arch>` alias. `service-manifest-v1` consumes the immutable build results in amd64,arm64 order, verifies both platforms, and publishes the joined `<full-SHA>` alias without a `preview-` prefix.
+The pipeline clones the requested revision and scans Cargo, container and Tekton inputs for private key patterns. Independent `service-build-v1` invocations then build amd64 and arm64 on their native builders, with private Git credentials in a read-only Secret workspace. Each build verifies architecture, Linux OS, runtime user, and OCI revision before publishing its `<full-SHA>-<arch>` alias. `service-manifest-v1` consumes the immutable build results in amd64,arm64 order, verifies both platforms, and publishes the joined `<full-SHA>` alias without a `preview-` prefix.
 
 Cancellation can leave image aliases in the registry and active work on remote BuildKit builders. Before an authorized retry, check builder status and registry digests with separate read approval. Inspect any Homelab deployment separately. Rollback requires explicit approval.
 

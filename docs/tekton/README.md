@@ -1,6 +1,6 @@
 # Tekton Tools
 
-These documents define the locally implemented contracts for bounded Tekton and Pipelines as Code access. Runtime code and deployment declarations exist in the worktree; they have not been deployed or verified end to end.
+These documents define the locally implemented contracts for bounded Tekton and Pipelines as Code access. This repository contains the runtime. Homelab owns deployment declarations in `programs/homelab-mcp`. End-to-end verification remains pending.
 
 | Document | Covers |
 | --- | --- |

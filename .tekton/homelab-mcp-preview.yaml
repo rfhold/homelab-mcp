@@ -84,7 +84,7 @@ spec:
               script: |
                 #!/bin/sh
                 set -eu
-                if git grep -q -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}' -- infra/pulumi Dockerfile .tekton Cargo.toml Cargo.lock pyproject.toml uv.lock deploys '*.py'; then
+                if git grep -q -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}' -- Dockerfile .tekton Cargo.toml Cargo.lock pyproject.toml uv.lock deploys '*.py'; then
                   echo "private credential material is tracked in deployment inputs" >&2
                   exit 1
                 fi
